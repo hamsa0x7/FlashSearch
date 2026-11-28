@@ -342,7 +342,9 @@ public unsafe sealed class SearchArena : IDisposable
             .OrderByDescending(term => term.Length).ToArray();
 
         Span<byte> upperNameBuffer = stackalloc byte[512];
-        int candidateBudget = Math.Clamp(maxResults * 4, 500, 2_000);
+        Span<char> rawCharBuffer = stackalloc char[256];
+        Span<char> normCharBuffer = stackalloc char[256];
+        int candidateBudget = Math.Clamp(maxResults * 2, 500, 1_000);
 
         lock (_lock)
         {
@@ -393,31 +395,31 @@ public unsafe sealed class SearchArena : IDisposable
                 }
 
                 var nameSpan = new ReadOnlySpan<byte>(_nameHeap + record.NameOffset, record.NameLen);
-                string rawName = Encoding.UTF8.GetString(nameSpan);
-                string normName = SearchTextNormalizer.Normalize(rawName);
-                if (hasNumericTerms)
+                int score;
+                if (!record.HasDiacritics && record.NameLen <= rawCharBuffer.Length)
                 {
-                    bool missingNumeric = false;
-                    foreach (string term in terms)
+                    int charCount = Encoding.UTF8.GetChars(nameSpan, rawCharBuffer);
+                    ReadOnlySpan<char> rawNameSpan = rawCharBuffer[..charCount];
+                    for (int c = 0; c < charCount; c++)
                     {
-                        if (term.Any(char.IsDigit) &&
-                            normName.IndexOf(term, StringComparison.OrdinalIgnoreCase) < 0)
-                        {
-                            missingNumeric = true;
-                            break;
-                        }
+                        char ch = rawNameSpan[c];
+                        normCharBuffer[c] = ch is >= 'a' and <= 'z' ? (char)(ch - 32) : ch;
                     }
-                    if (missingNumeric) continue;
+                    ReadOnlySpan<char> normNameSpan = normCharBuffer[..charCount];
+                    if (hasNumericTerms && MissingNumericTerm(terms, normNameSpan)) continue;
+                    score = SmithWatermanScorer.ScoreCandidate(
+                        rawNameSpan, normNameSpan, normNameSpan, normalizedQuery, terms,
+                        pathDepth: 0, launchCount: 0, isDirectory: record.IsDirectory);
                 }
-                int score = SmithWatermanScorer.ScoreCandidate(
-                    rawName,
-                    normName,
-                    normName,
-                    normalizedQuery,
-                    terms,
-                    pathDepth: 0,
-                    launchCount: 0,
-                    isDirectory: record.IsDirectory);
+                else
+                {
+                    string rawName = Encoding.UTF8.GetString(nameSpan);
+                    string normName = SearchTextNormalizer.Normalize(rawName);
+                    if (hasNumericTerms && MissingNumericTerm(terms, normName)) continue;
+                    score = SmithWatermanScorer.ScoreCandidate(
+                        rawName, normName, normName, normalizedQuery, terms,
+                        pathDepth: 0, launchCount: 0, isDirectory: record.IsDirectory);
+                }
 
                 scored.Add((id, record, score));
             }
@@ -438,6 +440,19 @@ public unsafe sealed class SearchArena : IDisposable
 
             return Array.Empty<SearchResultItem>();
         }
+    }
+
+    private static bool MissingNumericTerm(string[] terms, ReadOnlySpan<char> normName)
+    {
+        foreach (string term in terms)
+        {
+            if (term.Any(char.IsDigit) &&
+                normName.IndexOf(term, StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private bool VerifyRecordMatches(
