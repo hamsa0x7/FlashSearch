@@ -1,0 +1,1277 @@
+<ui:FluentWindow x:Class="FlashSearch.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+        xmlns:local="clr-namespace:FlashSearch.App"
+        xmlns:converters="clr-namespace:FlashSearch.App.Converters"
+        mc:Ignorable="d"
+        Title="FlashSearch"
+        Icon="Assets/FlashSearch.ico" 
+        Height="600" Width="880"
+        MinHeight="540" MinWidth="840"
+        WindowStartupLocation="CenterScreen"
+        ExtendsContentIntoTitleBar="True"
+        WindowBackdropType="Acrylic"
+        WindowCornerPreference="Round"
+        Topmost="True"
+        ShowInTaskbar="True"
+        Background="Transparent"
+        Foreground="#ECECEC"
+        FontFamily="Segoe UI Variable Text, Segoe UI, sans-serif">
+
+    <Window.Resources>
+        <converters:CategoryMatchConverter x:Key="CategoryMatchConverter" />
+        <converters:HexToBrushConverter x:Key="HexToBrush" />
+        <converters:DockColumnWidthConverter x:Key="DockColumnWidth" />
+        <converters:SystemIconConverter x:Key="SystemIconConverter" />
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
+
+        <!-- Filter Tab Pill Style matching concept image -->
+        <Style x:Key="Win11FilterPillStyle" TargetType="RadioButton">
+            <Setter Property="Background" Value="#243447" />
+            <Setter Property="Foreground" Value="#D2D9E4" />
+            <Setter Property="BorderBrush" Value="#3B506A" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="Normal" />
+            <Setter Property="Padding" Value="10,4" />
+            <Setter Property="Margin" Value="0,0,6,0" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="PillBorder" 
+                                Background="{TemplateBinding Background}" 
+                                BorderBrush="{TemplateBinding BorderBrush}" 
+                                BorderThickness="{TemplateBinding BorderThickness}" 
+                                CornerRadius="14" 
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="PillBorder" Property="Background" Value="#1EFFFFFF" />
+                                <Setter TargetName="PillBorder" Property="BorderBrush" Value="#35FFFFFF" />
+                                <Setter Property="Foreground" Value="#FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="PillBorder" Property="Background" Value="#2B4667" />
+                                <Setter TargetName="PillBorder" Property="BorderBrush" Value="#516E96" />
+                                <Setter Property="Foreground" Value="#FFFFFF" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="PillBorder" Property="BorderBrush" Value="#38BDF8" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="PillBorder" Property="RenderTransform">
+                                    <Setter.Value>
+                                        <TranslateTransform Y="1" />
+                                    </Setter.Value>
+                                </Setter>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Search Results List Item Container Style matching concept image -->
+        <Style x:Key="SearchResultItemContainerStyle" TargetType="ListBoxItem">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Padding" Value="8,3" />
+            <Setter Property="Margin" Value="0,1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Grid>
+                            <Border x:Name="ItemBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="8"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter />
+                            </Border>
+                            <!-- Left Accent Indicator Pill for Selected State -->
+                            <Border x:Name="SelectionPill" Width="3" Height="18" CornerRadius="1.5"
+                                    Background="#38BDF8" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                    Margin="2,0,0,0" Visibility="Collapsed" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ItemBorder" Property="Background" Value="#10FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="ItemBorder" Property="Background" Value="#2C4463" />
+                                <Setter TargetName="ItemBorder" Property="BorderBrush" Value="#4B6A91" />
+                                <Setter TargetName="SelectionPill" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="ItemBorder" Property="BorderBrush" Value="#38BDF8" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Window Caption Button Style -->
+        <Style x:Key="CaptionButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="#A8B8CC" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Width" Value="34" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="BtnBorder" Background="{TemplateBinding Background}" CornerRadius="4">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="BtnBorder" Property="Background" Value="#18FFFFFF" />
+                                <Setter Property="Foreground" Value="#FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="BtnBorder" Property="Background" Value="#25FFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Close Caption Button Style -->
+        <Style x:Key="CloseCaptionButtonStyle" TargetType="Button" BasedOn="{StaticResource CaptionButtonStyle}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="BtnBorder" Background="{TemplateBinding Background}" CornerRadius="4">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="BtnBorder" Property="Background" Value="#E81123" />
+                                <Setter Property="Foreground" Value="#FFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Subtle Icon Button Style for Card Overflow Menus -->
+        <Style x:Key="SubtleIconButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="#7A8CA3" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="IconBorder" Background="{TemplateBinding Background}" CornerRadius="6">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="IconBorder" Property="Background" Value="#16FFFFFF" />
+                                <Setter Property="Foreground" Value="#FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="IconBorder" Property="Background" Value="#24FFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Compact Action Pill Button Style for Stash & Bento Actions -->
+        <Style x:Key="CompactPillButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="#1B2A3E" />
+            <Setter Property="Foreground" Value="#E2E8F0" />
+            <Setter Property="BorderBrush" Value="#314661" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,3" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="PillBtnBorder"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="PillBtnBorder" Property="Background" Value="#263B57" />
+                                <Setter TargetName="PillBtnBorder" Property="BorderBrush" Value="#48658A" />
+                                <Setter Property="Foreground" Value="#FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="PillBtnBorder" Property="Background" Value="#162233" />
+                                <Setter TargetName="PillBtnBorder" Property="RenderTransform">
+                                    <Setter.Value>
+                                        <TranslateTransform Y="1" />
+                                    </Setter.Value>
+                                </Setter>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="PillBtnBorder" Property="BorderBrush" Value="#38BDF8" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Circular Action Badge Button Style for Quick Share -->
+        <Style x:Key="SocialBadgeButtonStyle" TargetType="Button">
+            <Setter Property="Width" Value="30" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="OuterRing" CornerRadius="15" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="OuterRing" Property="Background" Value="#18FFFFFF" />
+                                <Setter TargetName="OuterRing" Property="BorderBrush" Value="#38FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="OuterRing" Property="RenderTransform">
+                                    <Setter.Value>
+                                        <TranslateTransform Y="1" />
+                                    </Setter.Value>
+                                </Setter>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="OuterRing" Property="BorderBrush" Value="#38BDF8" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <!-- Translucent root surface tinted for the Windows Acrylic backdrop -->
+    <Border Background="{DynamicResource WindowMicaOverlay}" BorderBrush="#30FFFFFF" BorderThickness="1" CornerRadius="12" ClipToBounds="True">
+        <Grid>
+        <Grid Margin="16,26,16,10">
+            <Grid.RowDefinitions>
+                <!-- 0. Top Bar: Search Box (Left Column Width) and Window Caption Controls (Right) -->
+                <RowDefinition Height="Auto" />
+                <!-- 1. Category Filter Tabs -->
+                <RowDefinition Height="Auto" />
+                <!-- 2. Main 66/34 Content Canvas -->
+                <RowDefinition Height="*" />
+                <!-- 3. Search status footer -->
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- 0. Top Bar matching concept image -->
+            <Grid Grid.Row="0">
+                <Grid.ColumnDefinitions>
+                    <!-- Left 66% aligns with the Search Results Column -->
+                    <ColumnDefinition Width="69.5*" />
+                    <!-- Spacer gap between columns -->
+                    <ColumnDefinition Width="18" />
+                    <!-- Right 34% aligns with Bento Column -->
+                    <ColumnDefinition Width="30.5*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Search Input Pill Bar spanning full Left Column -->
+                <Border Grid.Column="0" Height="42" Margin="0" Background="{DynamicResource SearchBoxBackground}" 
+                        BorderThickness="1" CornerRadius="10"
+                        ToolTip="Search Documents, Desktop, Downloads, Start Menu apps, or use content:keyword. Press Ctrl+O to add folders.">
+                    <Border.BorderBrush>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                            <GradientStop Color="#3B5370" Offset="0.0" />
+                            <GradientStop Color="#4C6D94" Offset="0.7" />
+                            <GradientStop Color="#38BDF8" Offset="1.0" />
+                        </LinearGradientBrush>
+                    </Border.BorderBrush>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <!-- Magnifying Glass Icon -->
+                            <ColumnDefinition Width="Auto" />
+                            <!-- Search TextBox -->
+                            <ColumnDefinition Width="*" />
+                            <!-- AI Glowing Capsule Pill -->
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Vector Search Magnifying Glass -->
+                        <Viewbox Grid.Column="0" Width="15" Height="15" Stretch="Uniform" Margin="14,0,10,0" VerticalAlignment="Center">
+                            <Path Stroke="#8FA3BC" StrokeThickness="1.5">
+                                <Path.Data>
+                                    <GeometryGroup>
+                                        <LineGeometry StartPoint="10, 15" EndPoint="6, 11" />
+                                        <EllipseGeometry Center="2, 7" RadiusX="5.3" RadiusY="5.3" />
+                                    </GeometryGroup>
+                                </Path.Data>
+                            </Path>
+                        </Viewbox>
+
+                        <!-- Text Input with subtle placeholder hint -->
+                        <Grid Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="Search files, apps, or content:keyword…"
+                                       FontSize="14" Foreground="#64748B"
+                                       IsHitTestVisible="False" VerticalAlignment="Center"
+                                       Visibility="{Binding Text.IsEmpty, ElementName=SearchTextBox, Converter={StaticResource BoolToVis}}" />
+                            <TextBox x:Name="SearchTextBox"
+                                     Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                                     FontSize="14.5" Foreground="#FFFFFF" FontWeight="Normal"
+                                     Background="Transparent" BorderThickness="0"
+                                     VerticalAlignment="Center" CaretBrush="#38BDF8"
+                                     ToolTip="Search filenames, Start Menu apps, or use content:keyword to search inside text/code files"
+                                     AutomationProperties.Name="Search query" />
+                        </Grid>
+
+                        <!-- AI Features Toggle + Flash Logo -->
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+                            <ToggleButton x:Name="AiToggleButton"
+                                          IsChecked="{Binding IsAiFeaturesEnabled, Mode=TwoWay}"
+                                          Cursor="Hand" Margin="0,0,8,0" VerticalAlignment="Center"
+                                          AutomationProperties.Name="Toggle AI features"
+                                          ToolTip="Toggle AI features (OCR text search in screenshots, receipts &amp; diagrams + quick summaries)">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="Pill" Background="#162232" BorderBrush="#2A3B52" BorderThickness="1"
+                                                CornerRadius="10" Padding="8,3">
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock x:Name="Icon" Text="&#xE945;"
+                                                           FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol"
+                                                           FontSize="10" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                                <TextBlock x:Name="Label" Text="AI" FontSize="10.5" FontWeight="SemiBold"
+                                                           Foreground="#94A3B8" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Pill" Property="BorderBrush" Value="#38BDF8" />
+                                            </Trigger>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="Pill" Property="Background" Value="#162E4D" />
+                                                <Setter TargetName="Pill" Property="BorderBrush" Value="#38BDF8" />
+                                                <Setter TargetName="Icon" Property="Foreground" Value="#38BDF8" />
+                                                <Setter TargetName="Label" Property="Foreground" Value="#E0F2FE" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <Image Source="Assets/FlashSearch-100.png" Width="20" Height="20"
+                                   VerticalAlignment="Center"
+                                   RenderOptions.BitmapScalingMode="HighQuality" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- Caption Controls (Settings, Plugins, Dock, Minimize, Maximize, Close) in Top Right of Column 2 -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,0,0">
+                    <Button Style="{StaticResource CaptionButtonStyle}" Click="OnOpenSettingsClick"
+                            ToolTip="Settings (Ctrl+,)"
+                            AutomationProperties.Name="Settings">
+                        <TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" FontSize="11" />
+                    </Button>
+                    <Button Style="{StaticResource CaptionButtonStyle}" Click="OnManagePluginsClick"
+                            ToolTip="Manage Wasm plugins and extensions"
+                            AutomationProperties.Name="Manage plugins and extensions">
+                        <TextBlock Text="&#xEA86;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" FontSize="11" />
+                    </Button>
+                    <Button Style="{StaticResource CaptionButtonStyle}" Command="{Binding ToggleQuickPaneCommand}"
+                            ToolTip="Show or hide QuickPane (Ctrl+B). Drop files or folders here to pin."
+                            AllowDrop="True" PreviewDragOver="OnQuickPaneDragOver" PreviewDrop="OnQuickPaneDrop"
+                            AutomationProperties.Name="Toggle QuickPane">
+                        <TextBlock Text="&#xE8A0;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" FontSize="11" />
+                    </Button>
+                    <Button Style="{StaticResource CaptionButtonStyle}" Command="{Binding ToggleDockCommand}"
+                            ToolTip="Show or hide the action canvas"
+                            AutomationProperties.Name="Toggle action canvas">
+                        <TextBlock Text="&#xE8A1;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" FontSize="11" />
+                    </Button>
+                    <Border Width="1" Height="14" Background="#2B3E58" Margin="4,0" VerticalAlignment="Center" />
+                    <Button Style="{StaticResource CaptionButtonStyle}" Click="OnMinimizeClick"
+                            AutomationProperties.Name="Minimize window">
+                        <TextBlock Text="&#xE921;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" FontSize="10" />
+                    </Button>
+                    <Button Style="{StaticResource CaptionButtonStyle}" Click="OnMaximizeClick"
+                            AutomationProperties.Name="Maximize window">
+                        <TextBlock Text="&#xE922;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" FontSize="10" />
+                    </Button>
+                    <Button Style="{StaticResource CloseCaptionButtonStyle}" Click="OnCloseClick"
+                            AutomationProperties.Name="Close window">
+                        <TextBlock Text="&#xE8BB;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" FontSize="10" />
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <!-- 1. Category Filter Tabs Row directly beneath Search Box -->
+            <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,15,0,15">
+                <!-- All -->
+                <RadioButton Style="{StaticResource Win11FilterPillStyle}" GroupName="Categories"
+                             AutomationProperties.Name="All"
+                             IsChecked="{Binding SelectedCategory, Converter={StaticResource CategoryMatchConverter}, ConverterParameter=All}"
+                             Command="{Binding SelectCategoryCommand}" CommandParameter="All">
+                    <StackPanel Orientation="Horizontal">
+                        <Canvas Width="12" Height="12" Margin="0,0,6,0" VerticalAlignment="Center">
+                            <Rectangle Canvas.Left="0" Canvas.Top="0" Width="4.5" Height="4.5" RadiusX="1.2" RadiusY="1.2" Fill="#CBD5E1" />
+                            <Rectangle Canvas.Left="6.5" Canvas.Top="0" Width="4.5" Height="4.5" RadiusX="1.2" RadiusY="1.2" Fill="#CBD5E1" />
+                            <Rectangle Canvas.Left="0" Canvas.Top="6.5" Width="4.5" Height="4.5" RadiusX="1.2" RadiusY="1.2" Fill="#CBD5E1" />
+                            <Rectangle Canvas.Left="6.5" Canvas.Top="6.5" Width="4.5" Height="4.5" RadiusX="1.2" RadiusY="1.2" Fill="#CBD5E1" />
+                        </Canvas>
+                        <TextBlock Text="All" VerticalAlignment="Center" />
+                    </StackPanel>
+                </RadioButton>
+
+                <!-- Folders -->
+                <RadioButton Style="{StaticResource Win11FilterPillStyle}" GroupName="Categories"
+                             AutomationProperties.Name="Folders"
+                             IsChecked="{Binding SelectedCategory, Converter={StaticResource CategoryMatchConverter}, ConverterParameter=Folders}"
+                             Command="{Binding SelectCategoryCommand}" CommandParameter="Folders">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xED25;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" 
+                                   FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="#F59E0B" />
+                        <TextBlock Text="Folders" VerticalAlignment="Center" />
+                    </StackPanel>
+                </RadioButton>
+
+                <!-- Documents -->
+                <RadioButton Style="{StaticResource Win11FilterPillStyle}" GroupName="Categories"
+                             AutomationProperties.Name="Documents"
+                             IsChecked="{Binding SelectedCategory, Converter={StaticResource CategoryMatchConverter}, ConverterParameter=Documents}"
+                             Command="{Binding SelectCategoryCommand}" CommandParameter="Documents">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE8A5;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" 
+                                   FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center" />
+                        <TextBlock Text="Documents" VerticalAlignment="Center" />
+                    </StackPanel>
+                </RadioButton>
+
+                <!-- Images -->
+                <RadioButton Style="{StaticResource Win11FilterPillStyle}" GroupName="Categories"
+                             AutomationProperties.Name="Images"
+                             IsChecked="{Binding SelectedCategory, Converter={StaticResource CategoryMatchConverter}, ConverterParameter=Images}"
+                             Command="{Binding SelectCategoryCommand}" CommandParameter="Images">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xEB9F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" 
+                                   FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center" />
+                        <TextBlock Text="Images" VerticalAlignment="Center" />
+                    </StackPanel>
+                </RadioButton>
+
+                <!-- Code -->
+                <RadioButton Style="{StaticResource Win11FilterPillStyle}" GroupName="Categories"
+                             AutomationProperties.Name="Code"
+                             IsChecked="{Binding SelectedCategory, Converter={StaticResource CategoryMatchConverter}, ConverterParameter=Code}"
+                             Command="{Binding SelectCategoryCommand}" CommandParameter="Code">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&lt;/&gt;" FontSize="11" FontWeight="Bold" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="#7DD3FC" />
+                        <TextBlock Text="Code" VerticalAlignment="Center" />
+                    </StackPanel>
+                </RadioButton>
+
+                <!-- Archives -->
+                <RadioButton Style="{StaticResource Win11FilterPillStyle}" GroupName="Categories"
+                             AutomationProperties.Name="Archives"
+                             IsChecked="{Binding SelectedCategory, Converter={StaticResource CategoryMatchConverter}, ConverterParameter=Archives}"
+                             Command="{Binding SelectCategoryCommand}" CommandParameter="Archives">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" 
+                                   FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center" />
+                        <TextBlock Text="Archives" VerticalAlignment="Center" />
+                    </StackPanel>
+                </RadioButton>
+            </StackPanel>
+
+            <!-- 2. Main Split Canvas (Optional QuickPane + 66/34 Search & Action Canvas) -->
+            <Grid Grid.Row="2">
+                <Grid.ColumnDefinitions>
+                    <!-- Optional QuickPane Sidebar (0px when collapsed) -->
+                    <ColumnDefinition Width="Auto" />
+                    <!-- Left 66%: Search Results + Stash Tray -->
+                    <ColumnDefinition Width="69.5*" />
+                    <!-- Spacer gap -->
+                    <ColumnDefinition Width="18" />
+                    <!-- Right 34%: Action Canvas Bento-Cards -->
+                    <ColumnDefinition Width="{Binding IsActionCanvasVisible, Converter={StaticResource DockColumnWidth}}" />
+                </Grid.ColumnDefinitions>
+
+                <!-- QUICKPANE LEFT SIDEBAR (Collapsible, Auto-Grouped) -->
+                <Border Grid.Column="0" Width="176" Margin="0,0,14,0" Padding="8"
+                        Background="{DynamicResource CardBackgroundDefault}"
+                        BorderBrush="{DynamicResource CardBorderSubtle}" BorderThickness="1" CornerRadius="10"
+                        AllowDrop="True" PreviewDragOver="OnQuickPaneDragOver" PreviewDrop="OnQuickPaneDrop">
+                    <Border.RenderTransform>
+                        <TranslateTransform x:Name="QuickPaneTransform" X="0" />
+                    </Border.RenderTransform>
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Setter Property="Opacity" Value="0" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsQuickPaneVisible}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                    <DataTrigger.EnterActions>
+                                        <BeginStoryboard>
+                                            <Storyboard>
+                                                <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.18" />
+                                                <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" From="-16" To="0" Duration="0:0:0.20">
+                                                    <DoubleAnimation.EasingFunction>
+                                                        <CubicEase EasingMode="EaseOut" />
+                                                    </DoubleAnimation.EasingFunction>
+                                                </DoubleAnimation>
+                                            </Storyboard>
+                                        </BeginStoryboard>
+                                    </DataTrigger.EnterActions>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="2,0,2,8">
+                            <TextBlock Text="QuickPane" FontSize="12" FontWeight="SemiBold" Foreground="#FFFFFF" VerticalAlignment="Center" />
+                            <Button Content="&#xE710;" Style="{StaticResource SubtleIconButtonStyle}"
+                                    FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" FontSize="11"
+                                    HorizontalAlignment="Right" ToolTip="Pin selected item (Ctrl+Shift+P)"
+                                    AutomationProperties.Name="Pin selected item to QuickPane"
+                                    Command="{Binding PinToQuickPaneCommand}" />
+                        </Grid>
+                        <Border Grid.Row="1" Margin="0,0,0,6" Padding="6,3" CornerRadius="6"
+                                Background="#172B44" BorderBrush="#38BDF8" BorderThickness="1"
+                                Visibility="{Binding HasActiveScope, Converter={StaticResource BoolToVis}}">
+                            <Grid>
+                                <TextBlock Text="{Binding ActiveScopeLabel}" FontSize="10" Foreground="#BAE6FD"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,18,0" />
+                                <Button Content="&#xE711;" Style="{StaticResource SubtleIconButtonStyle}"
+                                        FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" FontSize="9"
+                                        HorizontalAlignment="Right" Command="{Binding ClearScopeCommand}" ToolTip="Clear folder scope" />
+                            </Grid>
+                        </Border>
+                        <ListBox x:Name="QuickPaneListBox" Grid.Row="2" ItemsSource="{Binding QuickPaneView}"
+                                 Background="Transparent" BorderThickness="0"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 MouseDoubleClick="OnQuickPaneDoubleClick"
+                                 PreviewMouseLeftButtonUp="OnQuickPaneItemClick">
+                            <ListBox.GroupStyle>
+                                <GroupStyle>
+                                    <GroupStyle.HeaderTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding Name}" FontSize="10" FontWeight="SemiBold"
+                                                       Foreground="#7DD3FC" Margin="2,6,0,3" Opacity="0.85" />
+                                        </DataTemplate>
+                                    </GroupStyle.HeaderTemplate>
+                                </GroupStyle>
+                            </ListBox.GroupStyle>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,2">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{Binding IconGlyph}"
+                                                   FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol"
+                                                   FontSize="12" Foreground="#FBBF24" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                        <TextBlock Grid.Column="1" Text="{Binding DisplayName}" FontSize="11.5" Foreground="#E2E8F0"
+                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                                   ToolTip="{Binding FullPath}" />
+                                        <Button Grid.Column="2" Content="&#xE711;" Style="{StaticResource SubtleIconButtonStyle}"
+                                                FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" FontSize="9"
+                                                Command="{Binding DataContext.UnpinFromQuickPaneCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                CommandParameter="{Binding}" ToolTip="Unpin" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Grid>
+                </Border>
+
+                <!-- LEFT COLUMN: Search Results List & Docked Stash Tray -->
+                <Grid Grid.Column="1">
+                    <Grid.RowDefinitions>
+                        <!-- Temporary indexing or access warning line -->
+                        <RowDefinition Height="Auto" />
+                        <!-- Results List -->
+                        <RowDefinition Height="*" />
+                        <!-- Docked Stash Tray -->
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <Border Grid.Row="0" Margin="0,0,0,8" Padding="10,4"
+                            Background="{DynamicResource CardBackgroundSubtle}"
+                            BorderBrush="{DynamicResource CardBorderSubtle}" BorderThickness="1" CornerRadius="7"
+                            Visibility="{Binding IndexStatusVisibility}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" CornerRadius="4" Padding="6,1" Margin="0,0,8,0"
+                                    VerticalAlignment="Center"
+                                    Background="#18FFFFFF"
+                                    Visibility="{Binding IndexStateBadgeVisibility}">
+                                <TextBlock Text="{Binding IndexStateBadgeText}" FontSize="10" FontWeight="SemiBold"
+                                           Foreground="{Binding IndexStateBadgeBrush, Converter={StaticResource HexToBrush}}"
+                                           VerticalAlignment="Center" />
+                            </Border>
+                            <ProgressBar Grid.Column="1" Width="48" Height="3" Margin="0,0,10,0"
+                                         VerticalAlignment="Center" IsIndeterminate="True"
+                                         Visibility="{Binding IsIndexing, Converter={StaticResource BoolToVis}}" />
+                            <TextBlock Grid.Column="2" Text="{Binding IndexStatusText}" FontSize="11"
+                                       Foreground="#B9C6D8" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" />
+                        </Grid>
+                    </Border>
+
+                    <!-- Clean Results List -->
+                    <Grid Grid.Row="1">
+                    <ListBox x:Name="ResultsListView"
+                             AutomationProperties.Name="Search results list"
+                             ItemsSource="{Binding Results}"
+                             SelectedItem="{Binding SelectedResult, Mode=TwoWay}"
+                             ItemContainerStyle="{StaticResource SearchResultItemContainerStyle}"
+                             Background="Transparent" BorderThickness="0"
+                             SelectionMode="Extended"
+                             MouseDoubleClick="OnResultsDoubleClick"
+                             PreviewKeyDown="OnResultsPreviewKeyDown"
+                             PreviewMouseLeftButtonDown="OnResultsMouseDown"
+                             PreviewMouseMove="OnResultsMouseMove"
+                             ContextMenuOpening="OnResultsContextMenuOpening"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto">
+                        <ListBox.ContextMenu>
+                            <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                <MenuItem x:Name="OpenAtLineMenuItem" Header="Open at line" Click="OnOpenAtLineClick" Visibility="Collapsed" />
+                                <MenuItem Header="Preview" Click="OnPreviewClick" />
+                                <MenuItem Header="Quick summary (AI)" Click="OnAiSummarizeClick" />
+                                <MenuItem Header="Open" Command="{Binding OpenResultCommand}" CommandParameter="{Binding SelectedResult}" />
+                                <MenuItem Header="Show in folder" Command="{Binding OpenFolderCommand}" CommandParameter="{Binding SelectedResult}" />
+                                <MenuItem Header="Copy path" Click="OnCopySelectedPathClick" />
+                                <Separator />
+                                <MenuItem Header="Stash / Unstash item (Space)" Command="{Binding AddToStashCommand}" CommandParameter="{Binding SelectedResult}" />
+                                <MenuItem Header="Pin to QuickPane (Ctrl+Shift+P)" Command="{Binding PinToQuickPaneCommand}" CommandParameter="{Binding SelectedResult}" />
+                                <Separator />
+                                <MenuItem Header="Windows Explorer menu…" Click="OnShowNativeShellMenuClick" />
+                                <MenuItem Header="Customize context menu…" Click="OnOpenSettingsClick" />
+                            </ContextMenu>
+                        </ListBox.ContextMenu>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid MinHeight="48" Margin="0,2">
+                                    <Grid.ColumnDefinitions>
+                                        <!-- Column 0: File Badge Icon -->
+                                        <ColumnDefinition Width="42" />
+                                        <!-- Column 1: Title & Location -->
+                                        <ColumnDefinition Width="*" />
+                                        <!-- Column 2: Size & Modified Date -->
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <!-- File Badge or Folder Icon -->
+                                    <Grid Grid.Column="0" Width="32" Height="34" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                        <!-- Folded Corner Document Badge for files -->
+                                        <Grid x:Name="FileBadge" Width="28" Height="34" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <Border CornerRadius="3" Background="{Binding BadgeBrush, Converter={StaticResource HexToBrush}}" />
+                                            <!-- Folded Corner Geometry -->
+                                            <Path Data="M 20,0 L 28,8 L 20,8 Z" Fill="#50FFFFFF" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                                            <!-- Badge Text (PDF, word, exel, </>, ZIP) -->
+                                            <TextBlock Text="{Binding BadgeText}" 
+                                                       FontSize="8.5" FontWeight="Bold" Foreground="#FFFFFF"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                       Margin="0,3,0,0" />
+                                        </Grid>
+
+                                        <!-- Native Windows System Icon for apps/other files -->
+                                        <Image x:Name="NativeSystemIcon" Width="22" Height="22" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                               Margin="3,0,0,0" Visibility="Collapsed" RenderOptions.BitmapScalingMode="HighQuality">
+                                            <Image.Source>
+                                                <MultiBinding Converter="{StaticResource SystemIconConverter}">
+                                                    <Binding Path="FullPath" />
+                                                    <Binding Path="IsDirectory" />
+                                                </MultiBinding>
+                                            </Image.Source>
+                                        </Image>
+
+                                        <!-- Folder Icon for directories -->
+                                        <Grid x:Name="FolderBadge" Width="30" Height="26" HorizontalAlignment="Left" VerticalAlignment="Center" Visibility="Collapsed">
+                                            <Path Data="M 2,4 C 2,2.34 3.34,1 5,1 L 11.5,1 L 14,4 L 25,4 C 26.66,4 28,5.34 28,7 L 28,22 C 28,23.66 26.66,25 25,25 L 5,25 C 3.34,25 2,23.66 2,22 Z"
+                                                  Fill="#F59E0B" Stretch="Uniform" />
+                                            <Path Data="M 2,8 L 28,8 L 28,22 C 28,23.66 26.66,25 25,25 L 5,25 C 3.34,25 2,23.66 2,22 Z"
+                                                  Fill="#FBBF24" Stretch="Uniform" />
+                                        </Grid>
+                                    </Grid>
+
+                                    <!-- Title, Location & Optional Highlighted Content Snippet -->
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="6,0,10,0">
+                                        <TextBlock Text="{Binding Name}" 
+                                                   FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource SearchResultFileName}" 
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding FullPath}" 
+                                                    FontSize="11.5" Foreground="#A7B5C8" 
+                                                   TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+                                        <TextBlock FontSize="11" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"
+                                                   Visibility="{Binding HasContentMatch, Converter={StaticResource BoolToVis}}">
+                                            <Run Text="{Binding ContentLineLabel, Mode=OneWay}" Foreground="#38BDF8" FontWeight="SemiBold" />
+                                            <Run Text="{Binding ContentSnippetBefore, Mode=OneWay}" Foreground="#94A3B8" />
+                                            <Run Text="{Binding ContentMatchText, Mode=OneWay}" Foreground="#FDE047" Background="#33FACC15" FontWeight="SemiBold" />
+                                            <Run Text="{Binding ContentSnippetAfter, Mode=OneWay}" Foreground="#94A3B8" />
+                                        </TextBlock>
+                                    </StackPanel>
+
+                                    <!-- Size & Modified Date (Right aligned, tabular numerals) -->
+                                    <StackPanel Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                        <TextBlock Text="{Binding FormattedSize}" 
+                                                   FontSize="11.5" Foreground="{DynamicResource SearchResultSize}" 
+                                                   Typography.NumeralAlignment="Tabular"
+                                                   HorizontalAlignment="Right" />
+                                        <TextBlock Text="{Binding FormattedDate}" 
+                                                   FontSize="11" Foreground="{DynamicResource SearchResultDate}" 
+                                                   Typography.NumeralAlignment="Tabular"
+                                                   HorizontalAlignment="Right" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </Grid>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding IsDirectory}" Value="True">
+                                        <Setter TargetName="FileBadge" Property="Visibility" Value="Collapsed" />
+                                        <Setter TargetName="FolderBadge" Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Category}" Value="Other">
+                                        <Setter TargetName="FileBadge" Property="Visibility" Value="Collapsed" />
+                                        <Setter TargetName="NativeSystemIcon" Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Visibility="{Binding EmptyResultsVisibility}" IsHitTestVisible="False">
+                        <!-- Empty-state visual anchor badge -->
+                        <Border Width="48" Height="48" CornerRadius="24" Background="#132338" 
+                                BorderBrush="#1E385B" BorderThickness="1"
+                                HorizontalAlignment="Center" Margin="0,0,0,12">
+                            <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol"
+                                       FontSize="20" Foreground="#38BDF8"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <TextBlock Text="{Binding EmptyResultsText}" FontSize="15" FontWeight="SemiBold"
+                                   Foreground="#D2D9E4" HorizontalAlignment="Center" />
+                        <TextBlock Text="{Binding SearchRootsSummaryText}" FontSize="11" Margin="0,8,0,0"
+                                   Foreground="#8798B0" HorizontalAlignment="Center" />
+                    </StackPanel>
+                    </Grid>
+
+                    <!-- Docked Dual Stash Panel (Stash 1 + optional Stash 2 via +) -->
+                    <Grid Grid.Row="2" Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- STASH 1 -->
+                        <Border x:Name="Stash1Border" Grid.Column="0"
+                                Background="#0D1626" BorderBrush="{DynamicResource CardBorderSubtle}" BorderThickness="1" CornerRadius="10"
+                                Padding="10,7" AllowDrop="True"
+                                DragOver="OnStash1DragOver" DragLeave="OnStashDragLeave" Drop="OnStash1Drop"
+                                ToolTip="Stash 1: Drag files here or press Space. Drag the header or 'Drag all' onto Zip/Drive/apps."
+                                PreviewMouseLeftButtonDown="OnStash1MouseDown"
+                                PreviewMouseMove="OnStash1MouseMove">
+                            <Border.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="Run batch preflight check" Click="OnStashPreflightClick" />
+                                    <MenuItem Header="Export stash manifest (JSON/CSV)..." Click="OnExportStashManifestClick" />
+                                    <MenuItem Header="Restore previous stash" Click="OnRestoreStashHistoryClick" />
+                                    <Separator />
+                                    <MenuItem Header="Copy all Stash 1 paths" Click="OnCopyAllStashPathsClick" />
+                                    <MenuItem Header="Open all in File Explorer" Click="OnOpenStashedFoldersClick" />
+                                    <Separator />
+                                    <MenuItem Header="Create ZIP archive from Stash 1" Click="OnCreateArchiveClick" />
+                                    <MenuItem Header="Upload Stash 1 to Google Drive" Click="OnUploadClick" />
+                                    <Separator />
+                                    <MenuItem Header="Clear Stash 1" Command="{Binding ClearStashCommand}" />
+                                </ContextMenu>
+                            </Border.ContextMenu>
+                            <StackPanel>
+                                <Grid MinHeight="24">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="&#xE718;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol"
+                                                   FontSize="12" Foreground="#38BDF8" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding StashSummaryText}" FontSize="11.5" Foreground="#CBD5E1"
+                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        <Button Content="Drag all" Style="{StaticResource CompactPillButtonStyle}"
+                                                AutomationProperties.Name="Drag all Stash 1 items" Margin="8,0,0,0" Padding="8,2" FontSize="10.5"
+                                                IsEnabled="{Binding HasStashedItems}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Content="+" ToolTip="Add second stash box for sorting"
+                                                AutomationProperties.Name="Add Stash 2" Padding="7,2" FontSize="11" FontWeight="Bold" Margin="0,0,5,0"
+                                                Command="{Binding AddSecondStashCommand}">
+                                            <Button.Style>
+                                                <Style TargetType="Button" BasedOn="{StaticResource CompactPillButtonStyle}">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsSecondStashVisible}" Value="True">
+                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Button.Style>
+                                        </Button>
+                                        <Button Content="Restore" Style="{StaticResource CompactPillButtonStyle}"
+                                                AutomationProperties.Name="Restore previous stash" Padding="8,2" FontSize="10.5" Margin="0,0,5,0"
+                                                Click="OnRestoreStashHistoryClick" Visibility="{Binding HasStashHistory, Converter={StaticResource BoolToVis}}" />
+                                        <Button Content="Clear" Style="{StaticResource CompactPillButtonStyle}"
+                                                AutomationProperties.Name="Clear Stash 1" Padding="8,2" FontSize="10.5" Margin="0,0,5,0"
+                                                Command="{Binding ClearStashCommand}" IsEnabled="{Binding HasStashedItems}" />
+                                        <Button Content="{Binding StashTitleText}" Style="{StaticResource CompactPillButtonStyle}"
+                                                AutomationProperties.Name="Toggle Stash 1 items" Command="{Binding ToggleStashCommand}"
+                                                Padding="8,2" FontSize="10.5" />
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock Text="{Binding StashPreflightSummary}" FontSize="10" Foreground="#94A3B8"
+                                           Margin="0,4,0,2" TextTrimming="CharacterEllipsis"
+                                           Visibility="{Binding StashPreflightVisibility}" />
+                                <ScrollViewer MaxHeight="88" VerticalScrollBarVisibility="Auto" Margin="0,4,0,0"
+                                              Visibility="{Binding IsStashExpanded, Converter={StaticResource BoolToVis}}">
+                                    <ItemsControl ItemsSource="{Binding StashedItems}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid MinHeight="26" Margin="0,2" Background="Transparent"
+                                                      PreviewMouseLeftButtonDown="OnStashItemMouseDown"
+                                                      PreviewMouseMove="OnStashItemMouseMove" Cursor="Hand">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Name}" FontSize="11" Foreground="#E2E8F0" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{Binding FullPath}" FontSize="9.5" Foreground="#8798B0" TextTrimming="CharacterEllipsis" />
+                                                    </StackPanel>
+                                                    <TextBlock Grid.Column="1" Text="{Binding FormattedSize}" Margin="8,0"
+                                                               FontSize="10" Foreground="#A7B5C8" VerticalAlignment="Center" />
+                                                    <Button Grid.Column="2" Content="Remove" Style="{StaticResource CompactPillButtonStyle}" Padding="7,1" FontSize="9.5"
+                                                            Command="{Binding DataContext.RemoveFromStashCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                            CommandParameter="{Binding}" />
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- STASH 2 (Shown when user clicks +) -->
+                        <Border x:Name="Stash2Border" Grid.Column="1" Width="250" Margin="8,0,0,0"
+                                Background="#0D1626" BorderBrush="{DynamicResource CardBorderSubtle}" BorderThickness="1" CornerRadius="10"
+                                Padding="10,7" AllowDrop="True"
+                                Visibility="{Binding IsSecondStashVisible, Converter={StaticResource BoolToVis}}"
+                                DragOver="OnStash2DragOver" DragLeave="OnStashDragLeave" Drop="OnStash2Drop"
+                                ToolTip="Stash 2: Drop files here to sort. Drag header or 'Drag' onto Zip/Drive/apps."
+                                PreviewMouseLeftButtonDown="OnStash2MouseDown"
+                                PreviewMouseMove="OnStash2MouseMove">
+                            <Border.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="Copy all Stash 2 paths" Click="OnCopyAllStash2PathsClick" />
+                                    <Separator />
+                                    <MenuItem Header="Create ZIP archive from Stash 2" Click="OnCreateArchiveFromStash2Click" />
+                                    <MenuItem Header="Upload Stash 2 to Google Drive" Click="OnUploadStash2Click" />
+                                    <Separator />
+                                    <MenuItem Header="Clear Stash 2" Command="{Binding ClearStash2Command}" />
+                                </ContextMenu>
+                            </Border.ContextMenu>
+                            <StackPanel>
+                                <Grid MinHeight="24">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="&#xE718;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol"
+                                                   FontSize="12" Foreground="#A78BFA" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding Stash2SummaryText}" FontSize="11.5" Foreground="#CBD5E1"
+                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button Content="Drag" Style="{StaticResource CompactPillButtonStyle}"
+                                                AutomationProperties.Name="Drag all Stash 2 items" Padding="7,2" FontSize="10" Margin="4,0,4,0"
+                                                IsEnabled="{Binding HasStash2Items}" />
+                                        <Button Content="Clear" Style="{StaticResource CompactPillButtonStyle}"
+                                                AutomationProperties.Name="Clear Stash 2" Padding="7,2" FontSize="10" Margin="0,0,4,0"
+                                                Command="{Binding ClearStash2Command}" IsEnabled="{Binding HasStash2Items}" />
+                                        <Button Content="{Binding Stash2TitleText}" Style="{StaticResource CompactPillButtonStyle}"
+                                                AutomationProperties.Name="Toggle Stash 2 items" Command="{Binding ToggleStash2Command}"
+                                                Padding="7,2" FontSize="10" Margin="0,0,4,0" />
+                                        <Button Content="&#xE711;" Style="{StaticResource SubtleIconButtonStyle}"
+                                                Width="20" Height="20" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" FontSize="9"
+                                                Command="{Binding CloseSecondStashCommand}" ToolTip="Hide Stash 2" />
+                                    </StackPanel>
+                                </Grid>
+                                <ScrollViewer MaxHeight="88" VerticalScrollBarVisibility="Auto" Margin="0,4,0,0"
+                                              Visibility="{Binding IsStash2Expanded, Converter={StaticResource BoolToVis}}">
+                                    <ItemsControl ItemsSource="{Binding SecondaryStashedItems}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Grid MinHeight="26" Margin="0,2" Background="Transparent"
+                                                      PreviewMouseLeftButtonDown="OnStashItemMouseDown"
+                                                      PreviewMouseMove="OnStashItemMouseMove" Cursor="Hand">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,6,0">
+                                                        <TextBlock Text="{Binding Name}" FontSize="11" Foreground="#E2E8F0" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{Binding FullPath}" FontSize="9.5" Foreground="#8798B0" TextTrimming="CharacterEllipsis" />
+                                                    </StackPanel>
+                                                    <Button Grid.Column="1" Content="×" Style="{StaticResource CompactPillButtonStyle}" Padding="6,1" FontSize="10"
+                                                            Command="{Binding DataContext.RemoveFromStash2Command, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                            CommandParameter="{Binding}" />
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Grid>
+
+                <!-- RIGHT COLUMN: Action Canvas Bento Cards -->
+                <ScrollViewer Grid.Column="3" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <ScrollViewer.RenderTransform>
+                        <TranslateTransform X="0" />
+                    </ScrollViewer.RenderTransform>
+                    <ScrollViewer.Style>
+                        <Style TargetType="ScrollViewer">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Setter Property="Opacity" Value="0" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsActionCanvasVisible}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                    <DataTrigger.EnterActions>
+                                        <BeginStoryboard>
+                                            <Storyboard>
+                                                <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.18" />
+                                                <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" From="16" To="0" Duration="0:0:0.20">
+                                                    <DoubleAnimation.EasingFunction>
+                                                        <CubicEase EasingMode="EaseOut" />
+                                                    </DoubleAnimation.EasingFunction>
+                                                </DoubleAnimation>
+                                            </Storyboard>
+                                        </BeginStoryboard>
+                                    </DataTrigger.EnterActions>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ScrollViewer.Style>
+                    <StackPanel Orientation="Vertical">
+                        <!-- CARD 1: Google Drive Dropzone (Dashed Border) -->
+                        <Grid Height="184" Margin="0,0,0,12" AllowDrop="True"
+                              DragOver="OnUploadDragOver" Drop="OnUploadDrop">
+                            <!-- Background Card Surface -->
+                            <Border Background="{DynamicResource CardBackgroundDefault}" CornerRadius="10" />
+                            <!-- Dashed Dropzone Border -->
+                            <Rectangle Stroke="{DynamicResource CardBorderDashed}" StrokeDashArray="4 3" StrokeThickness="1" RadiusX="10" RadiusY="10" />
+
+                            <Grid Margin="12,10,12,10">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+
+                                <!-- Header: Google Drive 3-color icon + More Options -->
+                                <Grid Grid.Row="0">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <!-- Google Drive Tri-color Icon Representation -->
+                                        <Canvas Width="16" Height="14" Margin="0,0,8,0">
+                                            <Path Fill="#4285F4" Data="M 6,0 L 10,0 L 16,10 L 12,10 Z" />
+                                            <Path Fill="#0F9D58" Data="M 12,10 L 16,10 L 10,14 L 6,14 Z" />
+                                            <Path Fill="#FBBC04" Data="M 0,10 L 6,0 L 10,0 L 4,10 Z" />
+                                        </Canvas>
+                                        <TextBlock Text="Google Drive" FontSize="13" FontWeight="SemiBold" Foreground="#FFFFFF" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <Button Content="&#xE712;" Style="{StaticResource SubtleIconButtonStyle}"
+                                            FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol"
+                                            FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                            ToolTip="Configure mounted folder or Google OAuth"
+                                            AutomationProperties.Name="Google Drive settings"
+                                            Click="OnConfigureDriveClick" />
+                                </Grid>
+
+                                <!-- Center: Vector Cloud Upload Illustration & Text -->
+                                <StackPanel Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,4,0,4">
+                                    <Canvas Width="36" Height="26" HorizontalAlignment="Center">
+                                        <!-- Cloud outline path -->
+                                        <Path Stroke="#88B2E8" StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                              Data="M 7,20 C 3,20 1,17 1,14 C 1,10.5 4,8.5 7.5,8.5 C 8.5,4.5 12.5,2 17,2 C 22,2 25.5,5 26.5,9 C 29.5,9.5 32,12 32,15 C 32,18.5 29.5,20 26,20" />
+                                        <!-- Up arrow in center -->
+                                        <Path Stroke="#88B2E8" StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                              Data="M 16.5,22 L 16.5,10 M 12.5,14 L 16.5,10 L 20.5,14" />
+                                    </Canvas>
+                                    <TextBlock Text="Drop to upload to My Drive" FontSize="12" Foreground="#94A3B8" 
+                                               HorizontalAlignment="Center" Margin="0,6,0,0" />
+                                </StackPanel>
+
+                                <!-- Bottom: Progress Bar & Upload Pill Button -->
+                                <Grid Grid.Row="2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <!-- Cyan Sync Progress Bar -->
+                                    <ProgressBar Grid.Column="0" Height="4" Value="{Binding UploadProgress}" Minimum="0" Maximum="100" 
+                                                 Foreground="#38BDF8" Background="#1A283C" BorderThickness="0"
+                                                 VerticalAlignment="Center" Margin="0,0,10,0" />
+
+                                    <!-- Upload Pill Button -->
+                                    <Button Grid.Column="1" Click="OnUploadClick" Cursor="Hand"
+                                            AutomationProperties.Name="Upload stashed files to Google Drive"
+                                            Background="Transparent" BorderThickness="0" Padding="0">
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border x:Name="UploadBorder" Background="#E2E8F0" CornerRadius="6" Padding="14,4">
+                                                    <TextBlock x:Name="UploadLabel" Text="Upload" FontSize="11.5" FontWeight="SemiBold" Foreground="#0F172A" />
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="UploadBorder" Property="Background" Value="#FFFFFF" />
+                                                    </Trigger>
+                                                    <Trigger Property="IsPressed" Value="True">
+                                                        <Setter TargetName="UploadBorder" Property="Background" Value="#CBD5E1" />
+                                                    </Trigger>
+                                                    <DataTrigger Binding="{Binding IsUploadInProgress}" Value="True">
+                                                        <Setter TargetName="UploadLabel" Property="Text" Value="Cancel" />
+                                                    </DataTrigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                    </Button>
+                                </Grid>
+                            </Grid>
+                        </Grid>
+
+                        <!-- CARD 2: Zip & Archive Dropzone (Dashed Border) -->
+                        <Grid Height="94" Margin="0,0,0,12" AllowDrop="True"
+                              DragOver="OnArchiveDragOver" Drop="OnArchiveDrop">
+                            <!-- Background Card Surface -->
+                            <Border Background="{DynamicResource CardBackgroundDefault}" CornerRadius="10" />
+                            <!-- Dashed Dropzone Border -->
+                            <Rectangle Stroke="{DynamicResource CardBorderDashed}" StrokeDashArray="4 3" StrokeThickness="1" RadiusX="10" RadiusY="10" />
+
+                            <Grid Margin="12,10,12,10" VerticalAlignment="Center">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Grid Grid.Row="0">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" 
+                                                   FontSize="14" Foreground="#F59E0B" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                        <TextBlock Text="Zip &amp; Archive" FontSize="13" FontWeight="SemiBold" Foreground="#FFFFFF" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <Button Content="&#xE712;" Style="{StaticResource SubtleIconButtonStyle}"
+                                            FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol"
+                                            FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                            AutomationProperties.Name="ZIP action settings"
+                                            ToolTip="ZIP action settings" Click="OnConfigureArchiveClick" />
+                                </Grid>
+                                <Grid Grid.Row="1" Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Drop files · AES-256" FontSize="11" Foreground="#94A3B8"
+                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                    <Button Grid.Column="1" Style="{StaticResource CompactPillButtonStyle}"
+                                            AutomationProperties.Name="Create ZIP archive from stashed items"
+                                            Content="Create from stash" Margin="8,0,0,0" HorizontalAlignment="Right" Padding="10,3" FontSize="10.5"
+                                            Click="OnCreateArchiveClick" IsEnabled="{Binding HasStashedItems}" />
+                                </Grid>
+                            </Grid>
+                        </Grid>
+
+                        <!-- CARD 3: Quick Share (Solid Border) -->
+                        <Border Height="78" Margin="0,0,0,12" 
+                                Background="{DynamicResource CardBackgroundDefault}" 
+                                BorderBrush="{DynamicResource CardBorderSubtle}" BorderThickness="1" CornerRadius="10" 
+                                Padding="12,0">
+                            <Grid VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <!-- Left: Quick Share Title & Compass Icon -->
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Border Width="22" Height="22" CornerRadius="11" Background="#4F46E5" Margin="0,0,8,0">
+                                        <TextBlock Text="&#xE72D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" 
+                                                   FontSize="11" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <TextBlock Text="Quick Share" FontSize="13" FontWeight="SemiBold" Foreground="#FFFFFF" VerticalAlignment="Center" />
+                                </StackPanel>
+
+                                <!-- Right: WhatsApp and Chat Social Badges -->
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Style="{StaticResource SocialBadgeButtonStyle}" Margin="0,0,6,0"
+                                            AutomationProperties.Name="Quick Share via Windows share sheet"
+                                            ToolTip="Open the Windows share sheet for the selected item or same-folder selection" Click="OnQuickShareClick">
+                                        <Border Width="24" Height="24" CornerRadius="12" Background="#25D366">
+                                        <TextBlock Text="&#xE8BD;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" 
+                                                   FontSize="12" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                    </Button>
+                                    <Button Style="{StaticResource SocialBadgeButtonStyle}" Margin="0,0,6,0"
+                                            AutomationProperties.Name="Copy selected paths for chat"
+                                            ToolTip="Copy selected file paths for a chat" Click="OnCopySelectedPathClick">
+                                        <Border Width="24" Height="24" CornerRadius="12" Background="#0EA5E9">
+                                        <TextBlock Text="&#xE8F2;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" 
+                                                   FontSize="12" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                    </Button>
+                                    <Button Style="{StaticResource SocialBadgeButtonStyle}"
+                                            AutomationProperties.Name="Send via LocalSend LAN"
+                                            ToolTip="Discover nearby LocalSend devices and send selected/stashed files over LAN" Click="OnLocalSendShareClick">
+                                        <Border Width="24" Height="24" CornerRadius="12" Background="#6366F1">
+                                        <TextBlock Text="&#xE701;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" 
+                                                   FontSize="12" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
+                        <!-- CARD 4: Quick Tools & Mini-Widgets (Solid Border, Drop-enabled) -->
+                        <Border Height="50"
+                                Background="{DynamicResource CardBackgroundDefault}"
+                                BorderBrush="{DynamicResource CardBorderSubtle}" BorderThickness="1" CornerRadius="10"
+                                Padding="12,0" AllowDrop="True"
+                                DragOver="OnToolsCardDragOver" Drop="OnToolsCardDrop">
+                            <Grid VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <!-- Left: Quick Tools Title -->
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Border Width="20" Height="20" CornerRadius="5" Background="#0284C7" Margin="0,0,8,0">
+                                        <TextBlock Text="&#xE90F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol"
+                                                   FontSize="11" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <TextBlock Text="Quick Tools" FontSize="12.5" FontWeight="SemiBold" Foreground="#FFFFFF" VerticalAlignment="Center" />
+                                </StackPanel>
+
+                                <!-- Right: Tool Buttons + More Options -->
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Content="Hash" Style="{StaticResource CompactPillButtonStyle}"
+                                            Padding="7,2" FontSize="10" Margin="0,0,4,0"
+                                            ToolTip="Compute SHA-256 / MD5 checksum" Click="OnOpenChecksumToolClick" />
+                                    <Button Content="Rename" Style="{StaticResource CompactPillButtonStyle}"
+                                            Padding="7,2" FontSize="10" Margin="0,0,4,0"
+                                            ToolTip="Bulk rename selected or stashed files" Click="OnOpenRenameToolClick" />
+                                    <Button Style="{StaticResource SubtleIconButtonStyle}"
+                                            AutomationProperties.Name="Quick Tools options"
+                                            ToolTip="More tools (Convert, Scratchpad, Clock, Plugins)" Click="OnMiniWidgetOptionsClick">
+                                        <TextBlock Text="&#xE712;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol"
+                                                   FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        <Button.ContextMenu>
+                                            <ContextMenu Placement="Bottom" DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                                <MenuItem Header="Image Format Converter..." Click="OnOpenConvertToolClick" />
+                                                <MenuItem Header="Extract ZIP archive..." Click="OnExtractZipPluginClick" />
+                                                <MenuItem Header="Flatten stash to folder..." Click="OnFlattenStashPluginClick" />
+                                                <MenuItem Header="Copy stash as Markdown links" Click="OnCopyMarkdownLinksPluginClick" />
+                                                <MenuItem Header="Scratchpad &amp; Dual Clock..." Click="OnOpenScratchpadToolClick" />
+                                                <Separator />
+                                                <MenuItem Header="Toggle QuickPane (Ctrl+B)" Command="{Binding ToggleQuickPaneCommand}" />
+                                                <MenuItem Header="Toggle action canvas" Command="{Binding ToggleDockCommand}" />
+                                                <MenuItem Header="Toggle stash tray" Command="{Binding ToggleStashCommand}" />
+                                                <Separator />
+                                                <MenuItem Header="Manage plugins &amp; extensions..." Click="OnManagePluginsClick" />
+                                            </ContextMenu>
+                                        </Button.ContextMenu>
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+            <Grid Grid.Row="3" Margin="2,8,2,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="{Binding StatusText}" FontSize="10" Foreground="{DynamicResource SearchResultDate}"
+                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                           ToolTip="{Binding SearchRootsSummaryText}" />
+                <Border x:Name="QuarantineAlertBanner" Grid.Column="1" Visibility="Collapsed"
+                        Background="#2B161D" BorderBrush="#EF4444" BorderThickness="1" CornerRadius="10"
+                        Padding="8,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="&#xE7BA;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol"
+                                   FontSize="10" Foreground="#FCA5A5" VerticalAlignment="Center" Margin="0,0,5,0" />
+                        <TextBlock x:Name="QuarantineAlertText" Text="1 plugin quarantined" FontSize="10" Foreground="#FECACA"
+                                   VerticalAlignment="Center" Margin="0,0,6,0" />
+                        <Button Content="Retry" Style="{StaticResource CompactPillButtonStyle}"
+                                Padding="6,1" FontSize="10" Click="OnRetryQuarantinedPluginsClick"
+                                ToolTip="Clear quarantine and retry failing plugins" />
+                    </StackPanel>
+                </Border>
+                <TextBlock Grid.Column="2" Text="{Binding SearchMetrics}" ToolTip="{Binding IndexDiagnostics}"
+                           FontSize="10" Foreground="{DynamicResource SearchResultDate}" Typography.NumeralAlignment="Tabular"
+                           VerticalAlignment="Center" Margin="12,0,0,0" />
+            </Grid>
+        </Grid>
+
+        <!-- Chrome-style Slide-In Settings Drawer Overlay -->
+        <Border x:Name="SettingsBackdrop" Background="#66070B14" Visibility="Collapsed" Opacity="0"
+                MouseLeftButtonDown="OnSettingsBackdropClick" />
+        <Border x:Name="SettingsDrawerContainer" Width="390" HorizontalAlignment="Right" Visibility="Collapsed">
+            <Border.RenderTransform>
+                <TranslateTransform x:Name="SettingsDrawerTransform" X="410" />
+            </Border.RenderTransform>
+            <local:SettingsDrawer x:Name="SettingsDrawerControl" />
+        </Border>
+        </Grid>
+    </Border>
+</ui:FluentWindow>

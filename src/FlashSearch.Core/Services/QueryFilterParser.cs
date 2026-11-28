@@ -1,0 +1,194 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using FlashSearch.Core.Models;
+
+namespace FlashSearch.Core.Services;
+
+public sealed record ParsedQueryFilters(
+    string CleanQuery,
+    string? ContentTerm,
+    FileCategory Category,
+    IReadOnlyList<string> Extensions,
+    string? PathContains,
+    long? MinSizeBytes,
+    long? MaxSizeBytes,
+    DateTime? ModifiedAfterUtc)
+{
+    public bool HasPostFilters =>
+        Extensions.Count > 0 ||
+        !string.IsNullOrEmpty(PathContains) ||
+        MinSizeBytes.HasValue ||
+        MaxSizeBytes.HasValue ||
+        ModifiedAfterUtc.HasValue;
+
+    public bool MatchesItem(SearchResultItem item)
+    {
+        if (Category != FileCategory.All && item.Category != Category)
+        {
+            return false;
+        }
+
+        if (Extensions.Count > 0)
+        {
+            if (item.IsDirectory) return false;
+            bool extOk = false;
+            for (int i = 0; i < Extensions.Count; i++)
+            {
+                if (item.Extension.Equals(Extensions[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    extOk = true;
+                    break;
+                }
+            }
+            if (!extOk) return false;
+        }
+
+        if (!string.IsNullOrEmpty(PathContains) &&
+            item.FullPath.IndexOf(PathContains, StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            return false;
+        }
+
+        if (MinSizeBytes.HasValue && item.SizeBytes < MinSizeBytes.Value)
+        {
+            return false;
+        }
+
+        if (MaxSizeBytes.HasValue && item.SizeBytes > MaxSizeBytes.Value)
+        {
+            return false;
+        }
+
+        if (ModifiedAfterUtc.HasValue &&
+            (item.LastModified == DateTime.MinValue || item.LastModified.ToUniversalTime() < ModifiedAfterUtc.Value))
+        {
+            return false;
+        }
+
+        return true;
+    }
+}
+
+/// <summary>
+/// Parses composable search filters (ext:, type:, in:/dir:, size:&gt;/&lt;, modified:, content:)
+/// out of a user query while preserving remaining search terms.
+/// </summary>
+public static class QueryFilterParser
+{
+    public static ParsedQueryFilters Parse(string rawQuery, FileCategory baseCategory = FileCategory.All)
+    {
+        if (string.IsNullOrWhiteSpace(rawQuery))
+        {
+            return new ParsedQueryFilters(string.Empty, null, baseCategory, [], null, null, null, null);
+        }
+
+        var terms = new List<string>();
+        var contentTerms = new List<string>();
+        var extensions = new List<string>();
+        FileCategory category = baseCategory;
+        string? pathContains = null;
+        long? minSize = null;
+        long? maxSize = null;
+        DateTime? modifiedAfter = null;
+
+        var parts = rawQuery.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        foreach (string part in parts)
+        {
+            int colon = part.IndexOf(':');
+            if (colon > 0 && colon < part.Length - 1)
+            {
+                string key = part[..colon].ToLowerInvariant();
+                string val = part[(colon + 1)..];
+
+                switch (key)
+                {
+                    case "ext":
+                        foreach (string rawExt in val.Split(',', StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            string ext = rawExt.StartsWith('.') ? rawExt : "." + rawExt;
+                            extensions.Add(ext);
+                        }
+                        continue;
+
+                    case "type":
+                        category = val.ToLowerInvariant() switch
+                        {
+                            "doc" or "docs" or "document" or "documents" => FileCategory.Documents,
+                            "img" or "image" or "images" => FileCategory.Images,
+                            "code" or "src" => FileCategory.Code,
+                            "zip" or "archive" or "archives" => FileCategory.Archives,
+                            "dir" or "folder" or "folders" => FileCategory.Folders,
+                            "cloud" => FileCategory.Cloud,
+                            _ => category
+                        };
+                        continue;
+
+                    case "in":
+                    case "dir":
+                    case "path":
+                        pathContains = val.Trim('"');
+                        continue;
+
+                    case "size":
+                        TryParseSizeFilter(val, ref minSize, ref maxSize);
+                        continue;
+
+                    case "modified":
+                        modifiedAfter = TryParseModifiedFilter(val);
+                        continue;
+
+                    case "content":
+                        contentTerms.Add(val);
+                        continue;
+                }
+            }
+
+            if (contentTerms.Count > 0)
+            {
+                contentTerms.Add(part);
+            }
+            else
+            {
+                terms.Add(part);
+            }
+        }
+
+        string cleanQuery = string.Join(' ', terms);
+        string? contentTerm = contentTerms.Count > 0 ? string.Join(' ', contentTerms) : null;
+        return new ParsedQueryFilters(cleanQuery, contentTerm, category, extensions, pathContains, minSize, maxSize, modifiedAfter);
+    }
+
+    private static void TryParseSizeFilter(string val, ref long? minSize, ref long? maxSize)
+    {
+        bool isGt = val.StartsWith('>');
+        bool isLt = val.StartsWith('<');
+        if (!isGt && !isLt) return;
+
+        string numPart = val[1..].Trim().ToLowerInvariant();
+        long multiplier = 1;
+        if (numPart.EndsWith("gb")) { multiplier = 1024L * 1024 * 1024; numPart = numPart[..^2]; }
+        else if (numPart.EndsWith("mb")) { multiplier = 1024L * 1024; numPart = numPart[..^2]; }
+        else if (numPart.EndsWith("kb")) { multiplier = 1024L; numPart = numPart[..^2]; }
+        else if (numPart.EndsWith('b')) { numPart = numPart[..^1]; }
+
+        if (double.TryParse(numPart, NumberStyles.Float, CultureInfo.InvariantCulture, out double number) && number >= 0)
+        {
+            long bytes = (long)(number * multiplier);
+            if (isGt) minSize = bytes;
+            else maxSize = bytes;
+        }
+    }
+
+    private static DateTime? TryParseModifiedFilter(string val)
+    {
+        string lower = val.Trim().ToLowerInvariant();
+        DateTime now = DateTime.UtcNow;
+        if (lower == "today") return now.Date;
+        if (lower.EndsWith('d') && int.TryParse(lower[..^1], out int days) && days > 0)
+            return now.AddDays(-days);
+        if (lower.EndsWith('h') && int.TryParse(lower[..^1], out int hours) && hours > 0)
+            return now.AddHours(-hours);
+        return null;
+    }
+}

@@ -1,0 +1,128 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Media.Imaging;
+using FlashSearch.Core.Services;
+
+namespace FlashSearch.App;
+
+public partial class PreviewWindow : Window
+{
+    private const int TextPreviewLimit = 1024 * 1024;
+    private const int HexPreviewLimit = 128 * 1024;
+    private const int ImagePreviewLimit = 16 * 1024 * 1024;
+    private readonly string _path;
+
+    public PreviewWindow(string path)
+    {
+        _path = path;
+        InitializeComponent();
+        Title = $"Preview — {System.IO.Path.GetFileName(path)}";
+        PreviewPath.Text = path;
+        Loaded += async (_, _) => await LoadPreviewAsync();
+    }
+
+    private async Task LoadPreviewAsync()
+    {
+        try
+        {
+            if (Directory.Exists(_path))
+            {
+                PreviewText.Text = "Folder preview is not available. Use Open to browse this folder.";
+                PreviewStatus.Text = "Directory";
+                return;
+            }
+
+            var extension = System.IO.Path.GetExtension(_path);
+            var image = IsImageExtension(extension);
+            var textFile = IsTextExtension(extension);
+            var limit = image ? ImagePreviewLimit : textFile ? TextPreviewLimit : HexPreviewLimit;
+            var (bytes, truncated) = await FileActionUtilities.ReadPreviewBytesAsync(_path, limit);
+            if (image)
+            {
+                try
+                {
+                    using var stream = new MemoryStream(bytes, writable: false);
+                    var bitmap = new BitmapImage();
+                    bitmap.BeginInit();
+                    bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                    bitmap.StreamSource = stream;
+                    bitmap.EndInit();
+                    bitmap.Freeze();
+                    PreviewImage.Source = bitmap;
+                    PreviewImage.Visibility = Visibility.Visible;
+                    PreviewText.Visibility = Visibility.Collapsed;
+                    PreviewStatus.Text = truncated ? "Image preview is limited to the first 16 MB." : "Image preview · source handle closed";
+                    return;
+                }
+                catch (Exception exception) when (exception is NotSupportedException or IOException or InvalidOperationException)
+                {
+                    PreviewText.Text = ToHexPreview(bytes);
+                    PreviewStatus.Text = "Image decoder unavailable; showing a hexadecimal preview.";
+                    return;
+                }
+            }
+
+            if (textFile && !bytes.Contains((byte)0))
+            {
+                using var stream = new MemoryStream(bytes, writable: false);
+                using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                PreviewText.Text = await reader.ReadToEndAsync();
+                PreviewStatus.Text = truncated ? "Text preview is limited to the first 1 MB." : "Text preview · source handle closed";
+            }
+            else
+            {
+                PreviewText.Text = ToHexPreview(bytes);
+                PreviewStatus.Text = truncated ? "Hex preview is limited to the first 128 KB." : "Hex preview · source handle closed";
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            PreviewText.Text = $"Could not preview this item.\n\n{exception.Message}";
+            PreviewStatus.Text = "The file could have moved or access may have changed.";
+        }
+    }
+
+    private static string ToHexPreview(byte[] bytes)
+    {
+        var lines = new StringBuilder();
+        for (var offset = 0; offset < bytes.Length; offset += 16)
+        {
+            lines.Append(offset.ToString("X8")).Append("  ");
+            for (var index = 0; index < 16; index++)
+            {
+                if (offset + index < bytes.Length)
+                {
+                    lines.Append(bytes[offset + index].ToString("X2"));
+                }
+                else
+                {
+                    lines.Append("  ");
+                }
+
+                if (index < 15) lines.Append(' ');
+            }
+
+            lines.Append("  ");
+            for (var index = 0; index < 16 && offset + index < bytes.Length; index++)
+            {
+                var value = bytes[offset + index];
+                lines.Append(value is >= 32 and < 127 ? (char)value : '.');
+            }
+            lines.AppendLine();
+        }
+
+        return lines.ToString();
+    }
+
+    private static bool IsImageExtension(string extension) => extension.ToLowerInvariant() is
+        ".bmp" or ".gif" or ".jpeg" or ".jpg" or ".png" or ".tif" or ".tiff";
+
+    private static bool IsTextExtension(string extension) => extension.ToLowerInvariant() is
+        ".c" or ".cpp" or ".cs" or ".css" or ".go" or ".html" or ".ini" or ".java" or ".js" or
+        ".json" or ".log" or ".md" or ".ps1" or ".py" or ".rs" or ".sql" or ".toml" or ".ts" or
+        ".svg" or ".tsx" or ".txt" or ".xml" or ".yaml" or ".yml";
+}
