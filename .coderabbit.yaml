@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+tone_instructions: "Be concise and technical. Focus on correctness, .NET/Windows desktop safety, memory/handle management, and thread safety."
+
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  high_level_summary: true
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - "main"
+  path_filters:
+    - "!**/bin/**"
+    - "!**/obj/**"
+    - "!.benchmarks/**"
+    - "!.nuget/**"
+    - "!*.zip"
+    - "!*.exe"
+  path_instructions:
+    - path: "src/**/*.cs"
+      instructions: "Verify thread safety, IDisposable/SafeHandle cleanup, P/Invoke correctness, and proper error handling."
+    - path: "tests/**/*.cs"
+      instructions: "Ensure tests are deterministic, isolated, and properly clean up temporary files or handles."
+    - path: "tools/**"
+      instructions: "Check installer/benchmark scripts for path safety and release build correctness."
