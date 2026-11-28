@@ -35,7 +35,7 @@ public static class SimdContentScanner
             out _, out _, out _, out _, extractSnippet: false);
     }
 
-    internal static unsafe bool TryFindFirstMatchWithSnippet(
+    public static unsafe bool TryFindFirstMatchWithSnippet(
         string fullPath,
         ReadOnlySpan<byte> needleLower,
         long maxFileBytes,
@@ -59,7 +59,7 @@ public static class SimdContentScanner
             extractSnippet);
     }
 
-    internal static unsafe bool TryFindFirstMatchWithSnippet(
+    public static unsafe bool TryFindFirstMatchWithSnippet(
         string fullPath,
         ReadOnlySpan<byte> needleLower,
         long maxFileBytes,

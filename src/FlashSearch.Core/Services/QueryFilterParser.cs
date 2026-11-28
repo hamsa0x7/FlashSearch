@@ -240,7 +240,7 @@ public static class QueryFilterParser
                             }
                             if (!string.IsNullOrEmpty(val))
                             {
-                                terms.Add(val);
+                                AddTermOrParentSplit(val, terms, ref parentDirTerm);
                             }
                             continue;
                         }
@@ -254,16 +254,7 @@ public static class QueryFilterParser
             }
             else
             {
-                int slashIdx = part.LastIndexOf('\\');
-                if (slashIdx > 0 && slashIdx < part.Length - 1 && !part.Contains(':'))
-                {
-                    parentDirTerm = part[..slashIdx];
-                    terms.Add(part[(slashIdx + 1)..]);
-                }
-                else
-                {
-                    terms.Add(part);
-                }
+                AddTermOrParentSplit(part, terms, ref parentDirTerm);
             }
         }
 
@@ -281,6 +272,20 @@ public static class QueryFilterParser
             contentEncoding,
             driveLetters,
             parentDirTerm);
+    }
+
+    private static void AddTermOrParentSplit(string token, List<string> terms, ref string? parentDirTerm)
+    {
+        int slashIdx = token.LastIndexOf('\\');
+        if (slashIdx > 0 && slashIdx < token.Length - 1 && !token.Contains(':'))
+        {
+            parentDirTerm = token[..slashIdx];
+            terms.Add(token[(slashIdx + 1)..]);
+        }
+        else
+        {
+            terms.Add(token);
+        }
     }
 
     private static bool TryParseDrivePrefix(string key, out List<char> drives)
