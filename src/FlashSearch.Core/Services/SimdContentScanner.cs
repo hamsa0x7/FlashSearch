@@ -46,6 +46,31 @@ public static class SimdContentScanner
         out string after,
         bool extractSnippet = true)
     {
+        return TryFindFirstMatchWithSnippet(
+            fullPath,
+            needleLower,
+            maxFileBytes,
+            firstByteTargets,
+            ContentEncodingMode.Auto,
+            out lineNumber,
+            out before,
+            out matchText,
+            out after,
+            extractSnippet);
+    }
+
+    internal static unsafe bool TryFindFirstMatchWithSnippet(
+        string fullPath,
+        ReadOnlySpan<byte> needleLower,
+        long maxFileBytes,
+        SearchValues<byte>? firstByteTargets,
+        ContentEncodingMode encodingMode,
+        out int lineNumber,
+        out string before,
+        out string matchText,
+        out string after,
+        bool extractSnippet = true)
+    {
         lineNumber = 0;
         before = string.Empty;
         matchText = string.Empty;
@@ -69,7 +94,7 @@ public static class SimdContentScanner
             return false;
         }
 
-        if (needleLower.Length == 0 || needleLower.Length > length)
+        if (needleLower.Length == 0 || (encodingMode == ContentEncodingMode.Utf8 && needleLower.Length > length))
         {
             return false;
         }
@@ -83,13 +108,9 @@ public static class SimdContentScanner
                 var data = buffer.AsSpan(0, (int)length);
                 int read = stream.ReadAtLeast(data, data.Length, false);
                 var slice = data[..read];
-                int matchOffset = FindFirstMatchOffset(slice, needleLower, firstByteTargets);
-                if (matchOffset < 0) return false;
-                if (extractSnippet)
-                {
-                    ExtractSnippet(slice, matchOffset, needleLower.Length, out lineNumber, out before, out matchText, out after);
-                }
-                return true;
+                return TryMatchSpanWithEncoding(
+                    slice, needleLower, firstByteTargets, encodingMode,
+                    extractSnippet, out lineNumber, out before, out matchText, out after);
             }
             finally
             {
@@ -116,6 +137,45 @@ public static class SimdContentScanner
             }
 
             var haystack = new ReadOnlySpan<byte>(ptr, (int)length);
+            return TryMatchSpanWithEncoding(
+                haystack, needleLower, firstByteTargets, encodingMode,
+                extractSnippet, out lineNumber, out before, out matchText, out after);
+        }
+        finally
+        {
+            accessor.SafeMemoryMappedViewHandle.ReleasePointer();
+        }
+    }
+
+    private static bool TryMatchSpanWithEncoding(
+        ReadOnlySpan<byte> haystack,
+        ReadOnlySpan<byte> needleLower,
+        SearchValues<byte>? firstByteTargets,
+        ContentEncodingMode requestedMode,
+        bool extractSnippet,
+        out int lineNumber,
+        out string before,
+        out string matchText,
+        out string after)
+    {
+        lineNumber = 0;
+        before = string.Empty;
+        matchText = string.Empty;
+        after = string.Empty;
+
+        ContentEncodingMode effectiveMode = requestedMode;
+        if (effectiveMode == ContentEncodingMode.Auto)
+        {
+            var probe = haystack[..Math.Min(4096, haystack.Length)];
+            effectiveMode = DetectEncoding(probe, out bool isBinary);
+            if (isBinary)
+            {
+                return false;
+            }
+        }
+
+        if (effectiveMode == ContentEncodingMode.Utf8)
+        {
             int matchOffset = FindFirstMatchOffset(haystack, needleLower, firstByteTargets);
             if (matchOffset < 0) return false;
             if (extractSnippet)
@@ -124,10 +184,138 @@ public static class SimdContentScanner
             }
             return true;
         }
-        finally
+
+        Encoding enc = effectiveMode switch
         {
-            accessor.SafeMemoryMappedViewHandle.ReleasePointer();
+            ContentEncodingMode.Utf16Le => Encoding.Unicode,
+            ContentEncodingMode.Utf16Be => Encoding.BigEndianUnicode,
+            _ => Encoding.Default
+        };
+
+        ReadOnlySpan<byte> payload = haystack;
+        if (effectiveMode == ContentEncodingMode.Utf16Le && payload.Length >= 2 && payload[0] == 0xFF && payload[1] == 0xFE)
+        {
+            payload = payload[2..];
         }
+        else if (effectiveMode == ContentEncodingMode.Utf16Be && payload.Length >= 2 && payload[0] == 0xFE && payload[1] == 0xFF)
+        {
+            payload = payload[2..];
+        }
+
+        string decoded = enc.GetString(payload);
+        string needleStr = Encoding.UTF8.GetString(needleLower);
+        int idx = decoded.IndexOf(needleStr, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return false;
+
+        if (extractSnippet)
+        {
+            ExtractSnippetFromString(decoded, idx, needleStr.Length, out lineNumber, out before, out matchText, out after);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Probes initial bytes for BOMs and even/odd null-byte ratios (ported from omni-search DetectAutoContentMode)
+    /// to distinguish UTF-8, UTF-16LE, UTF-16BE, and binary files without relying on BOMs alone.
+    /// </summary>
+    public static ContentEncodingMode DetectEncoding(ReadOnlySpan<byte> bytes, out bool isBinary)
+    {
+        isBinary = false;
+        if (bytes.IsEmpty)
+        {
+            return ContentEncodingMode.Utf8;
+        }
+
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+        {
+            return ContentEncodingMode.Utf8;
+        }
+        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+        {
+            return ContentEncodingMode.Utf16Le;
+        }
+        if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+        {
+            return ContentEncodingMode.Utf16Be;
+        }
+
+        int evenNulls = 0;
+        int oddNulls = 0;
+        int suspiciousControls = 0;
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            byte value = bytes[i];
+            if (value == 0)
+            {
+                if ((i & 1) == 0) evenNulls++;
+                else oddNulls++;
+                continue;
+            }
+
+            if (value < 0x09 || (value > 0x0D && value < 0x20))
+            {
+                suspiciousControls++;
+            }
+        }
+
+        if (oddNulls >= Math.Max(4, bytes.Length / 8) && evenNulls * 4 <= oddNulls)
+        {
+            return ContentEncodingMode.Utf16Le;
+        }
+        if (evenNulls >= Math.Max(4, bytes.Length / 8) && oddNulls * 4 <= evenNulls)
+        {
+            return ContentEncodingMode.Utf16Be;
+        }
+        if (evenNulls + oddNulls >= Math.Max(8, bytes.Length / 10))
+        {
+            isBinary = true;
+            return ContentEncodingMode.Utf8;
+        }
+        if (suspiciousControls * 5 > bytes.Length)
+        {
+            isBinary = true;
+            return ContentEncodingMode.Utf8;
+        }
+
+        return ContentEncodingMode.Utf8;
+    }
+
+    private static void ExtractSnippetFromString(
+        string text,
+        int matchOffset,
+        int matchLength,
+        out int lineNumber,
+        out string before,
+        out string matchText,
+        out string after)
+    {
+        int line = 1;
+        int lineStart = 0;
+        for (int i = 0; i < matchOffset; i++)
+        {
+            if (text[i] == '\n')
+            {
+                line++;
+                lineStart = i + 1;
+            }
+        }
+
+        int lineEnd = matchOffset + matchLength;
+        while (lineEnd < text.Length && text[lineEnd] is not ('\n' or '\r'))
+        {
+            lineEnd++;
+        }
+
+        int beforeStart = Math.Max(lineStart, matchOffset - 32);
+        int afterEnd = Math.Min(lineEnd, matchOffset + matchLength + 48);
+
+        lineNumber = line;
+        string prefix = beforeStart > lineStart ? "…" : string.Empty;
+        string suffix = afterEnd < lineEnd ? "…" : string.Empty;
+
+        before = (prefix + text[beforeStart..matchOffset]).TrimStart();
+        matchText = text.Substring(matchOffset, matchLength);
+        after = text[(matchOffset + matchLength)..afterEnd] + suffix;
     }
 
     public static bool ContainsAsciiCaseInsensitive(ReadOnlySpan<byte> haystack, ReadOnlySpan<byte> needleLower)

@@ -32,12 +32,13 @@ public partial class MainWindow : Window
 
     private async void OnInstallClick(object sender, RoutedEventArgs e)
     {
-        var installDir = InstallPathBox.Text.Trim();
+        var installDir = ResolveAppInstallDirectory(InstallPathBox.Text.Trim());
         if (string.IsNullOrWhiteSpace(installDir))
         {
             StatusText.Text = "Please choose a valid install folder.";
             return;
         }
+        InstallPathBox.Text = installDir;
 
         _isInstalling = true;
         InstallButton.IsEnabled = false;
@@ -79,6 +80,16 @@ public partial class MainWindow : Window
             StatusText.Text = $"Install failed: {ex.Message}";
             MessageBox.Show(this, ex.Message, "FlashSearch Setup Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
+    }
+
+    private static string ResolveAppInstallDirectory(string rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath)) return string.Empty;
+        string full = Path.GetFullPath(rawPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string leaf = Path.GetFileName(full);
+        return string.Equals(leaf, "FlashSearch", StringComparison.OrdinalIgnoreCase)
+            ? full
+            : Path.Combine(full, "FlashSearch");
     }
 
     private static void PerformInstall(string installDir, bool createStartMenu, bool createDesktop)

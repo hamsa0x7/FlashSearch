@@ -501,7 +501,14 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
         OpenResultCommand = new RelayCommand(p =>
         {
             var item = p as SearchResultItem ?? SelectedResult;
-            if (item != null && (File.Exists(item.FullPath) || Directory.Exists(item.FullPath)))
+            if (item == null) return;
+
+            if (WindowSwitcherSearchProvider.TrySwitchToWindowUri(item.FullPath))
+            {
+                return;
+            }
+
+            if (File.Exists(item.FullPath) || Directory.Exists(item.FullPath))
             {
                 try
                 {
@@ -551,7 +558,7 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
             {
                 try
                 {
-                    Process.Start("explorer.exe", $"/select,\"{item.FullPath}\"");
+                    NativeShellActions.OpenFolderAndSelectFile(item.FullPath);
                 }
                 catch (Exception ex)
                 {
@@ -1266,6 +1273,7 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
         registry.Register(new UnitConverterSearchProvider());
         registry.Register(new BrowserBookmarksSearchProvider());
         registry.Register(new DevWorkspaceSearchProvider());
+        registry.Register(new WindowSwitcherSearchProvider());
         registry.Register(new NotesSearchProvider());
         registry.Register(new BatchFlattenStashPlugin());
         registry.Register(new CopyPathsStashPlugin());

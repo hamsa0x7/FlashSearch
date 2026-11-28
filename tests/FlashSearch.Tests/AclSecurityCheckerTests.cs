@@ -36,9 +36,18 @@ public class AclSecurityCheckerTests
     [Fact]
     public void CanCurrentUserAccess_StandardDriveRoots_ReturnsTrue()
     {
-        // Act & Assert
-        Assert.True(_checker.CanCurrentUserAccess(@"C:\"));
-        Assert.True(_checker.CanCurrentUserAccess(@"D:\"));
+        string systemRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
+        Assert.True(_checker.CanCurrentUserAccess(systemRoot));
+
+        foreach (char drive in "ZYXWVUTSRQPONMLKJIHGFEDCBA")
+        {
+            string candidate = $"{drive}:\\";
+            if (!Directory.Exists(candidate))
+            {
+                Assert.False(_checker.CanCurrentUserAccess(candidate));
+                break;
+            }
+        }
     }
 
     [Fact]

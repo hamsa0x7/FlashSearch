@@ -240,10 +240,13 @@ public sealed class LocalSendShareService : IDisposable
             files = filesMap
         });
 
+        using var prepareCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        prepareCts.CancelAfter(TimeSpan.FromSeconds(30));
+
         using var prepareResp = await _httpClient.PostAsync(
             $"{baseUrl}/prepare-upload",
             new StringContent(prepareBody, Encoding.UTF8, "application/json"),
-            cancellationToken).ConfigureAwait(false);
+            prepareCts.Token).ConfigureAwait(false);
 
         if (prepareResp.StatusCode == HttpStatusCode.NoContent)
         {
@@ -264,18 +267,21 @@ public sealed class LocalSendShareService : IDisposable
 
         string sessionId = sessionIdProp.GetString() ?? string.Empty;
         int uploadedCount = 0;
+        bool anyRejected = false;
 
         foreach (var (id, path) in idToPath)
         {
             if (!tokens.TryGetProperty(id, out var tokenProp) || tokenProp.ValueKind != JsonValueKind.String)
             {
-                return false;
+                anyRejected = true;
+                continue;
             }
 
             string token = tokenProp.GetString() ?? string.Empty;
             if (string.IsNullOrEmpty(token))
             {
-                return false;
+                anyRejected = true;
+                continue;
             }
 
             await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
@@ -289,7 +295,7 @@ public sealed class LocalSendShareService : IDisposable
             uploadedCount++;
         }
 
-        return uploadedCount == idToPath.Count;
+        return !anyRejected && uploadedCount == idToPath.Count;
     }
 
     public void Dispose()

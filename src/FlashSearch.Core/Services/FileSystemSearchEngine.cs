@@ -396,7 +396,7 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                 bool snapshotSaved = SaveSnapshots();
                 if (snapshotSaved)
                 {
-                    SaveUsnCursors(activeRoots);
+                    SaveUsnCursors(rootsToScan);
                     if (_startupPendingDirectories is not null)
                         ClearStartupCheckpoint();
                 }
@@ -2178,11 +2178,19 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
 
                             if (exists)
                             {
-                                seenIds.Add(existingId);
                                 if (vol.Arena.TryGetRecordSizeBytes(existingId, out long existingSize) &&
                                     existingSize != fileInfo.Length)
                                 {
+                                    lock (_sync)
+                                    {
+                                        vol.Arena.RemoveRecord(existingId);
+                                        vol.IndexedPaths.Remove(normalizedPath, vol.Arena, out _);
+                                    }
                                     pendingBatch.Add(CreateItemFromFileInfo(fileInfo));
+                                }
+                                else
+                                {
+                                    seenIds.Add(existingId);
                                 }
                             }
                             else
@@ -2417,16 +2425,16 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
 
             foreach (var path in roots)
             {
-                if (!string.IsNullOrWhiteSpace(path) && !IsExcluded(path))
+                if (!string.IsNullOrWhiteSpace(path))
                 {
                     var fullPath = Path.GetFullPath(path);
-                    if (!_indexedRoots.Contains(fullPath, StringComparer.OrdinalIgnoreCase))
+                    if (!IsDefaultRoot(fullPath) && !_additionalRoots.Contains(fullPath, StringComparer.OrdinalIgnoreCase))
+                    {
+                        _additionalRoots.Add(fullPath);
+                    }
+                    if (!IsExcluded(path) && !_indexedRoots.Contains(fullPath, StringComparer.OrdinalIgnoreCase))
                     {
                         _indexedRoots.Add(fullPath);
-                        if (!IsDefaultRoot(fullPath))
-                        {
-                            _additionalRoots.Add(fullPath);
-                        }
                     }
                 }
             }
@@ -2565,6 +2573,7 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                             needle,
                             maxSearchableBytes,
                             firstByteTargets,
+                            parsed.ContentEncoding,
                             out int lineNumber,
                             out string before,
                             out string matchText,
@@ -3123,31 +3132,36 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
         }
 
         var lockAcquired = _indexLock.Wait(TimeSpan.FromSeconds(2));
-        try
+        if (lockAcquired)
         {
-            if (lockAcquired)
+            try
             {
                 if (_isInitialized)
                 {
                     SaveSnapshots();
                 }
 
-                lock (_sync)
-                {
-                    foreach (var vol in _volumes.Values)
-                    {
-                        vol.Dispose();
-                    }
-                    _volumes.Clear();
-                }
+                DisposeVolumesLocked();
             }
-        }
-        finally
-        {
-            if (lockAcquired)
+            finally
             {
                 _indexLock.Release();
             }
+        }
+        else
+        {
+            _ = Task.Run(() =>
+            {
+                _indexLock.Wait();
+                try
+                {
+                    DisposeVolumesLocked();
+                }
+                finally
+                {
+                    _indexLock.Release();
+                }
+            });
         }
 
         FileSystemWatcher[] watchers;
@@ -3177,6 +3191,18 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
         string Path,
         string? PreviousPath = null,
         string? ErrorMessage = null);
+
+    private void DisposeVolumesLocked()
+    {
+        lock (_sync)
+        {
+            foreach (var vol in _volumes.Values)
+            {
+                vol.Dispose();
+            }
+            _volumes.Clear();
+        }
+    }
 
     private sealed record RootScanResult(List<SearchResultItem> Items, SearchIndexProgress Progress);
 

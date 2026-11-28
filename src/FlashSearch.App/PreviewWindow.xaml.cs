@@ -66,12 +66,21 @@ public partial class PreviewWindow : Window
                 }
             }
 
-            if (textFile && !bytes.Contains((byte)0))
+            var detectedEncoding = textFile
+                ? SimdContentScanner.DetectEncoding(bytes.AsSpan(0, Math.Min(4096, bytes.Length)), out bool isBinary)
+                : ContentEncodingMode.Utf8;
+            if (textFile && (detectedEncoding != ContentEncodingMode.Utf8 || !bytes.Contains((byte)0)))
             {
+                Encoding fallbackEncoding = detectedEncoding switch
+                {
+                    ContentEncodingMode.Utf16Le => Encoding.Unicode,
+                    ContentEncodingMode.Utf16Be => Encoding.BigEndianUnicode,
+                    _ => Encoding.UTF8
+                };
                 using var stream = new MemoryStream(bytes, writable: false);
-                using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                using var reader = new StreamReader(stream, fallbackEncoding, detectEncodingFromByteOrderMarks: true);
                 PreviewText.Text = await reader.ReadToEndAsync();
-                PreviewStatus.Text = truncated ? "Text preview is limited to the first 1 MB." : "Text preview · source handle closed";
+                PreviewStatus.Text = truncated ? "Text preview is limited to the first 1 MB." : $"Text preview ({detectedEncoding}) · source handle closed";
             }
             else
             {
@@ -119,7 +128,7 @@ public partial class PreviewWindow : Window
     }
 
     private static bool IsImageExtension(string extension) => extension.ToLowerInvariant() is
-        ".bmp" or ".gif" or ".jpeg" or ".jpg" or ".png" or ".tif" or ".tiff";
+        ".bmp" or ".gif" or ".jpeg" or ".jpg" or ".png" or ".tif" or ".tiff" or ".webp";
 
     private static bool IsTextExtension(string extension) => extension.ToLowerInvariant() is
         ".c" or ".cpp" or ".cs" or ".css" or ".go" or ".html" or ".ini" or ".java" or ".js" or

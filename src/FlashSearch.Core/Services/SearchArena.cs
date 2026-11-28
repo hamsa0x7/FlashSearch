@@ -24,6 +24,7 @@ public unsafe sealed class SearchArena : IDisposable
     private const int BlocksPerFilterGroup = 64;
     private const int FilterBits = 1024;
     private ulong[]? _nameFilters = [];
+    private ulong[] _charMasks;
     private string? _savedSnapshotPath;
     private int _recordCapacity;
     private int _nameHeapOffset;
@@ -63,6 +64,7 @@ public unsafe sealed class SearchArena : IDisposable
 
         _records = (SearchRecord*)NativeMemory.Alloc((nuint)_recordCapacity, (nuint)sizeof(SearchRecord));
         _nameHeap = (byte*)NativeMemory.Alloc((nuint)_nameHeapCapacity);
+        _charMasks = new ulong[_recordCapacity];
     }
 
     /// <summary>
@@ -117,6 +119,7 @@ public unsafe sealed class SearchArena : IDisposable
 
             uint recordIndex = (uint)_recordCount;
             AddNameFilter((int)recordIndex / RecordsPerBlock, destinationSpan, hasDiacritics);
+            _charMasks[recordIndex] = hasDiacritics ? ulong.MaxValue : ComputeAsciiCharMask(destinationSpan);
             _records[recordIndex] = new SearchRecord
             {
                 ParentId = parentId,
@@ -348,6 +351,21 @@ public unsafe sealed class SearchArena : IDisposable
                 return Array.Empty<SearchResultItem>();
             }
 
+            // For short (< 3 char) single-term queries, scan all blocks directly before
+            // building the layered index so substring matches remain eligible without
+            // triggering unneeded prefix/delete index construction.
+            if (terms.Length == 1 && terms[0].Length < 3)
+            {
+                return QueryBlockScanFallbackLocked(
+                    terms,
+                    caseInvariantTerms,
+                    asciiFoldedTerms,
+                    filterCategory,
+                    maxResults,
+                    upperNameBuffer,
+                    cancellationToken);
+            }
+
             var layeredIndex = EnsureLayeredIndexLocked();
             var candidateSet = layeredIndex.QueryCandidates(
                 terms,
@@ -357,6 +375,7 @@ public unsafe sealed class SearchArena : IDisposable
                 cancellationToken);
 
             var scored = new List<(uint Id, SearchRecord Record, int Score)>(Math.Min(candidateSet.RecordIds.Count, candidateBudget));
+            bool hasNumericTerms = candidateSet.UsedFuzzyFallback && Array.Exists(terms, static t => t.Any(char.IsDigit));
 
             foreach (uint id in candidateSet.RecordIds)
             {
@@ -376,6 +395,20 @@ public unsafe sealed class SearchArena : IDisposable
                 var nameSpan = new ReadOnlySpan<byte>(_nameHeap + record.NameOffset, record.NameLen);
                 string rawName = Encoding.UTF8.GetString(nameSpan);
                 string normName = SearchTextNormalizer.Normalize(rawName);
+                if (hasNumericTerms)
+                {
+                    bool missingNumeric = false;
+                    foreach (string term in terms)
+                    {
+                        if (term.Any(char.IsDigit) &&
+                            normName.IndexOf(term, StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            missingNumeric = true;
+                            break;
+                        }
+                    }
+                    if (missingNumeric) continue;
+                }
                 int score = SmithWatermanScorer.ScoreCandidate(
                     rawName,
                     normName,
@@ -389,8 +422,7 @@ public unsafe sealed class SearchArena : IDisposable
                 scored.Add((id, record, score));
             }
 
-            bool isShortSingleTerm = terms.Length == 1 && terms[0].Length < 3;
-            if (scored.Count > 0 && !isShortSingleTerm)
+            if (scored.Count > 0)
             {
                 scored.Sort(static (a, b) => b.Score.CompareTo(a.Score));
 
@@ -402,20 +434,6 @@ public unsafe sealed class SearchArena : IDisposable
                     ranked.Add(MaterializeItem(entry.Id, entry.Record));
                 }
                 return ranked;
-            }
-
-            // For short (< 3 char) single-term queries, scan all blocks so substring
-            // matches remain eligible alongside prefix matches.
-            if (isShortSingleTerm)
-            {
-                return QueryBlockScanFallbackLocked(
-                    terms,
-                    caseInvariantTerms,
-                    asciiFoldedTerms,
-                    filterCategory,
-                    maxResults,
-                    upperNameBuffer,
-                    cancellationToken);
             }
 
             return Array.Empty<SearchResultItem>();
@@ -482,6 +500,7 @@ public unsafe sealed class SearchArena : IDisposable
         var requiredBits = filterBits.ToArray();
 
         int count = _recordCount;
+        ulong queryCharMask = ComputeQueryCharMask(queryTerms);
         ulong candidateBlocks = ulong.MaxValue;
         for (int i = 0; i < count; i++)
         {
@@ -509,6 +528,7 @@ public unsafe sealed class SearchArena : IDisposable
             var record = _records[i];
             if (record.IsRemoved) continue;
             if (filterCategory != FileCategory.All && record.Category != filterCategory) continue;
+            if ((_charMasks[i] & queryCharMask) != queryCharMask) continue;
 
             if (VerifyRecordMatches(record, terms, caseInvariantTerms, asciiFoldedTerms, upperNameBuffer))
             {
@@ -831,6 +851,10 @@ public unsafe sealed class SearchArena : IDisposable
 
                     _recordCount = recordCount;
                     _nameFilters = filters ?? new ulong[GetFilterWordCount(recordCount)];
+                    if (_charMasks.Length < _recordCapacity)
+                    {
+                        _charMasks = new ulong[_recordCapacity];
+                    }
                     _removedCount = 0;
                     _layeredIndex = null;
 
@@ -841,10 +865,14 @@ public unsafe sealed class SearchArena : IDisposable
                         {
                             _removedCount++;
                         }
-                        else if (filters is null)
+                        else
                         {
                             var name = new ReadOnlySpan<byte>(_nameHeap + record.NameOffset, record.NameLen);
-                            AddNameFilter(i / RecordsPerBlock, name, record.HasDiacritics);
+                            _charMasks[i] = record.HasDiacritics ? ulong.MaxValue : ComputeAsciiCharMask(name);
+                            if (filters is null)
+                            {
+                                AddNameFilter(i / RecordsPerBlock, name, record.HasDiacritics);
+                            }
                         }
                     }
                     _nameHeapOffset = nameHeapOffset;
@@ -899,12 +927,14 @@ public unsafe sealed class SearchArena : IDisposable
 
                 var oldRecords = _records;
                 var oldHeap = _nameHeap;
+                var oldMasks = _charMasks;
 
                 _records = fresh._records;
                 _nameHeap = fresh._nameHeap;
                 _recordCount = fresh._recordCount;
                 _removedCount = fresh._removedCount;
                 _nameFilters = fresh._nameFilters;
+                _charMasks = fresh._charMasks;
                 _savedSnapshotPath = null;
                 _recordCapacity = fresh._recordCapacity;
                 _nameHeapOffset = fresh._nameHeapOffset;
@@ -913,6 +943,7 @@ public unsafe sealed class SearchArena : IDisposable
 
                 fresh._records = oldRecords;
                 fresh._nameHeap = oldHeap;
+                fresh._charMasks = oldMasks;
                 fresh._recordCount = 0;
                 fresh._removedCount = 0;
                 fresh._nameHeapOffset = 0;
@@ -968,12 +999,73 @@ public unsafe sealed class SearchArena : IDisposable
         return candidates;
     }
 
+    private static ulong ComputeAsciiCharMask(ReadOnlySpan<byte> utf8Bytes)
+    {
+        ulong mask = 0;
+        for (int i = 0; i < utf8Bytes.Length; i++)
+        {
+            int bit = CharMaskBit(utf8Bytes[i]);
+            if (bit >= 0)
+            {
+                mask |= 1UL << bit;
+            }
+        }
+        return mask;
+    }
+
+    private static ulong ComputeQueryCharMask(byte[][] queryTerms)
+    {
+        ulong mask = 0;
+        foreach (var term in queryTerms)
+        {
+            for (int i = 0; i < term.Length; i++)
+            {
+                if (term[i] > 127)
+                {
+                    // Non-ASCII query bytes cannot be filtered by ASCII mask.
+                    continue;
+                }
+                int bit = CharMaskBit(term[i]);
+                if (bit >= 0)
+                {
+                    mask |= 1UL << bit;
+                }
+            }
+        }
+        return mask;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CharMaskBit(byte b)
+    {
+        if (b is >= (byte)'a' and <= (byte)'z') return b - 'a';          // 0..25
+        if (b is >= (byte)'A' and <= (byte)'Z') return b - 'A';          // 0..25
+        if (b is >= (byte)'0' and <= (byte)'9') return 26 + (b - '0');   // 26..35
+        return b switch
+        {
+            (byte)'.' => 36,
+            (byte)'_' => 37,
+            (byte)'-' => 38,
+            (byte)' ' => 39,
+            (byte)'+' => 40,
+            (byte)'#' => 41,
+            (byte)'(' => 42,
+            (byte)')' => 43,
+            (byte)'[' => 44,
+            (byte)']' => 45,
+            (byte)'$' => 46,
+            (byte)'@' => 47,
+            _ => -1
+        };
+    }
+
     private void EnsureCapacity()
     {
         if (_recordCount >= _recordCapacity)
         {
             int newCapacity = _recordCapacity * 2;
             _records = (SearchRecord*)NativeMemory.Realloc(_records, (nuint)newCapacity * (nuint)sizeof(SearchRecord));
+            Array.Resize(ref _charMasks, newCapacity);
             _recordCapacity = newCapacity;
         }
     }
@@ -990,6 +1082,7 @@ public unsafe sealed class SearchArena : IDisposable
             if (recordCapacity < _recordCapacity)
             {
                 _records = (SearchRecord*)NativeMemory.Realloc(_records, (nuint)recordCapacity * (nuint)sizeof(SearchRecord));
+                Array.Resize(ref _charMasks, recordCapacity);
                 _recordCapacity = recordCapacity;
             }
 

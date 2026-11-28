@@ -5,6 +5,15 @@ using FlashSearch.Core.Models;
 
 namespace FlashSearch.Core.Services;
 
+public enum ContentEncodingMode
+{
+    Auto = 0,
+    Utf8 = 1,
+    Utf16Le = 2,
+    Utf16Be = 3,
+    Ansi = 4
+}
+
 public sealed record ParsedQueryFilters(
     string CleanQuery,
     string? ContentTerm,
@@ -13,20 +22,55 @@ public sealed record ParsedQueryFilters(
     string? PathContains,
     long? MinSizeBytes,
     long? MaxSizeBytes,
-    DateTime? ModifiedAfterUtc)
+    DateTime? ModifiedAfterUtc,
+    ContentEncodingMode ContentEncoding = ContentEncodingMode.Auto,
+    IReadOnlyList<char>? DriveLetters = null,
+    string? ParentDirTerm = null)
 {
     public bool HasPostFilters =>
         Extensions.Count > 0 ||
         !string.IsNullOrEmpty(PathContains) ||
         MinSizeBytes.HasValue ||
         MaxSizeBytes.HasValue ||
-        ModifiedAfterUtc.HasValue;
+        ModifiedAfterUtc.HasValue ||
+        (DriveLetters is { Count: > 0 }) ||
+        !string.IsNullOrEmpty(ParentDirTerm);
 
     public bool MatchesItem(SearchResultItem item)
     {
         if (Category != FileCategory.All && item.Category != Category)
         {
             return false;
+        }
+
+        if (DriveLetters is { Count: > 0 })
+        {
+            if (string.IsNullOrEmpty(item.FullPath) || item.FullPath.Length < 2 || item.FullPath[1] != ':')
+            {
+                return false;
+            }
+
+            char driveChar = char.ToUpperInvariant(item.FullPath[0]);
+            bool driveMatched = false;
+            for (int i = 0; i < DriveLetters.Count; i++)
+            {
+                if (DriveLetters[i] == driveChar)
+                {
+                    driveMatched = true;
+                    break;
+                }
+            }
+            if (!driveMatched) return false;
+        }
+
+        if (!string.IsNullOrEmpty(ParentDirTerm))
+        {
+            string? dirName = Path.GetDirectoryName(item.FullPath);
+            if (string.IsNullOrEmpty(dirName) ||
+                dirName.IndexOf(ParentDirTerm, StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                return false;
+            }
         }
 
         if (Extensions.Count > 0)
@@ -106,11 +150,14 @@ public static class QueryFilterParser
         var terms = new List<string>();
         var contentTerms = new List<string>();
         var extensions = new List<string>();
+        List<char>? driveLetters = null;
+        string? parentDirTerm = null;
         FileCategory category = baseCategory;
         string? pathContains = null;
         long? minSize = null;
         long? maxSize = null;
         DateTime? modifiedAfter = null;
+        ContentEncodingMode contentEncoding = ContentEncodingMode.Auto;
 
         var parts = rawQuery.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         foreach (string part in parts)
@@ -159,8 +206,45 @@ public static class QueryFilterParser
                         continue;
 
                     case "content":
+                        contentEncoding = ContentEncodingMode.Auto;
                         contentTerms.Add(val);
                         continue;
+
+                    case "utf8content":
+                        contentEncoding = ContentEncodingMode.Utf8;
+                        contentTerms.Add(val);
+                        continue;
+
+                    case "utf16content":
+                        contentEncoding = ContentEncodingMode.Utf16Le;
+                        contentTerms.Add(val);
+                        continue;
+
+                    case "utf16becontent":
+                        contentEncoding = ContentEncodingMode.Utf16Be;
+                        contentTerms.Add(val);
+                        continue;
+
+                    case "ansicontent":
+                        contentEncoding = ContentEncodingMode.Ansi;
+                        contentTerms.Add(val);
+                        continue;
+
+                    default:
+                        if (TryParseDrivePrefix(key, out var parsedDrives))
+                        {
+                            driveLetters ??= new List<char>();
+                            foreach (char d in parsedDrives)
+                            {
+                                if (!driveLetters.Contains(d)) driveLetters.Add(d);
+                            }
+                            if (!string.IsNullOrEmpty(val))
+                            {
+                                terms.Add(val);
+                            }
+                            continue;
+                        }
+                        break;
                 }
             }
 
@@ -170,13 +254,49 @@ public static class QueryFilterParser
             }
             else
             {
-                terms.Add(part);
+                int slashIdx = part.LastIndexOf('\\');
+                if (slashIdx > 0 && slashIdx < part.Length - 1 && !part.Contains(':'))
+                {
+                    parentDirTerm = part[..slashIdx];
+                    terms.Add(part[(slashIdx + 1)..]);
+                }
+                else
+                {
+                    terms.Add(part);
+                }
             }
         }
 
         string cleanQuery = string.Join(' ', terms);
         string? contentTerm = contentTerms.Count > 0 ? string.Join(' ', contentTerms) : null;
-        return new ParsedQueryFilters(cleanQuery, contentTerm, category, extensions, pathContains, minSize, maxSize, modifiedAfter);
+        return new ParsedQueryFilters(
+            cleanQuery,
+            contentTerm,
+            category,
+            extensions,
+            pathContains,
+            minSize,
+            maxSize,
+            modifiedAfter,
+            contentEncoding,
+            driveLetters,
+            parentDirTerm);
+    }
+
+    private static bool TryParseDrivePrefix(string key, out List<char> drives)
+    {
+        drives = [];
+        var segments = key.Split(',', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0) return false;
+        foreach (string seg in segments)
+        {
+            if (seg.Length != 1 || seg[0] is not ((>= 'a' and <= 'z') or (>= 'A' and <= 'Z')))
+            {
+                return false;
+            }
+            drives.Add(char.ToUpperInvariant(seg[0]));
+        }
+        return true;
     }
 
     private static void TryParseSizeFilter(string val, ref long? minSize, ref long? maxSize)

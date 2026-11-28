@@ -28,6 +28,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private const uint ModNoRepeat = 0x4000;
     private const uint VkSpace = 0x20;
     private const int WmDeviceChange = 0x0219;
+    private const int WmQueryEndSession = 0x0011;
     private const int DbtDeviceArrival = 0x8000;
     private const int DbtDeviceRemoveComplete = 0x8004;
     private const int DbtDevTypVolume = 0x00000002;
@@ -198,10 +199,16 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 WindowState = WindowState.Normal;
             }
 
+            NativeShellActions.ForceForegroundWindow(handle);
             Activate();
             SearchTextBox.Focus();
             Keyboard.Focus(SearchTextBox);
             handled = true;
+        }
+        else if (message == WmQueryEndSession)
+        {
+            _isExplicitExit = true;
+            ViewModel.Dispose();
         }
         else if (message == WmDeviceChange &&
                  (wParam.ToInt32() == DbtDeviceArrival || wParam.ToInt32() == DbtDeviceRemoveComplete) &&
@@ -880,9 +887,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 return;
             }
 
+            using var transferCts = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(10));
             ViewModel.StatusText = "Scanning LAN for LocalSend devices...";
             using var localSend = new LocalSendShareService();
-            var peers = await localSend.DiscoverPeersAsync(TimeSpan.FromSeconds(2));
+            var peers = await localSend.DiscoverPeersAsync(TimeSpan.FromSeconds(2), transferCts.Token);
             if (peers.Count == 0)
             {
                 ViewModel.StatusText = "No LocalSend devices found on LAN (ensure LocalSend is open on port 53317).";
@@ -897,7 +905,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             }
 
             ViewModel.StatusText = $"Sending {files.Length} file(s) to {target.Alias} ({target.Address})...";
-            bool sent = await localSend.SendFilesAsync(target, files);
+            bool sent = await localSend.SendFilesAsync(target, files, transferCts.Token);
             ViewModel.StatusText = sent
                 ? $"Sent {files.Length} file(s) to {target.Alias} via LocalSend."
                 : $"LocalSend transfer to {target.Alias} was declined or failed.";
@@ -1655,6 +1663,34 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 e.Handled = true;
             }
         }
+        else if (!_isSettingsDrawerOpen && e.Key == Key.System && e.SystemKey == Key.Enter && Keyboard.Modifiers == ModifierKeys.Alt)
+        {
+            if (ViewModel.SelectedResult is { } selected &&
+                (File.Exists(selected.FullPath) || Directory.Exists(selected.FullPath)))
+            {
+                NativeShellActions.ShowFileProperties(selected.FullPath);
+                e.Handled = true;
+            }
+        }
+        else if (!_isSettingsDrawerOpen && e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Shift)
+        {
+            if (ViewModel.SelectedResult is { } selected && File.Exists(selected.FullPath))
+            {
+                NativeShellActions.ShowOpenWithDialog(selected.FullPath, new WindowInteropHelper(this).Handle);
+                e.Handled = true;
+            }
+        }
+        else if (!_isSettingsDrawerOpen && Keyboard.Modifiers == ModifierKeys.Control &&
+                 e.Key >= Key.D1 && e.Key <= Key.D8)
+        {
+            int index = e.Key - Key.D1;
+            if (index >= 0 && index < ResultsListView.Items.Count &&
+                ResultsListView.Items[index] is SearchResultItem targetItem)
+            {
+                ViewModel.OpenResultCommand.Execute(targetItem);
+                e.Handled = true;
+            }
+        }
         else if (!_isSettingsDrawerOpen && e.Key == Key.Down && Keyboard.Modifiers == ModifierKeys.None)
         {
             if (SearchTextBox.IsKeyboardFocused)
@@ -1728,6 +1764,37 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             if (selectedItems.Length > 0)
             {
                 ViewModel.ToggleStash(selectedItems);
+                e.Handled = true;
+            }
+        }
+        else if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            var fileDrop = new System.Collections.Specialized.StringCollection();
+            foreach (var item in ResultsListView.SelectedItems.OfType<SearchResultItem>())
+            {
+                if (File.Exists(item.FullPath) || Directory.Exists(item.FullPath))
+                {
+                    fileDrop.Add(item.FullPath);
+                }
+            }
+
+            if (fileDrop.Count == 0 && ViewModel.SelectedResult is { } selected &&
+                (File.Exists(selected.FullPath) || Directory.Exists(selected.FullPath)))
+            {
+                fileDrop.Add(selected.FullPath);
+            }
+
+            if (fileDrop.Count > 0)
+            {
+                try
+                {
+                    Clipboard.SetFileDropList(fileDrop);
+                    ViewModel.StatusText = $"Copied {fileDrop.Count} item(s) to clipboard";
+                }
+                catch (System.Runtime.InteropServices.ExternalException ex)
+                {
+                    ViewModel.StatusText = $"Clipboard is busy: {ex.Message}";
+                }
                 e.Handled = true;
             }
         }
