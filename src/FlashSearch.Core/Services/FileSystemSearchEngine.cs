@@ -247,6 +247,31 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                                 volumeState.StagingIndexedPaths = new IndexedPathLookup();
                             }
                         }
+                        else if (_options.EnableStartupCheckpoints && !_options.RescanOnSnapshotLoad)
+                        {
+                            var groupRoots = volumeGroup.ToArray();
+                            var resumed = LoadVolumeStartupCheckpoint(volumeState, groupRoots);
+                            _startupPendingDirectories ??= new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+                            if (resumed is not null)
+                            {
+                                volumeState.SnapshotLookupsPending = true;
+                                volumeState.CheckSnapshotMatches = true;
+                                foreach (var kvp in resumed)
+                                {
+                                    _startupPendingDirectories[kvp.Key] = kvp.Value;
+                                    if (kvp.Value.Length > 0)
+                                    {
+                                        pendingScanRoots.Add(kvp.Key);
+                                    }
+                                }
+                                continue;
+                            }
+
+                            foreach (var r in groupRoots)
+                            {
+                                _startupPendingDirectories[r] = new[] { r };
+                            }
+                        }
 
                         pendingScanRoots.AddRange(volumeGroup);
                     }
@@ -1954,6 +1979,29 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
         return new RootScanResult(items, result);
     }
 
+    private Dictionary<string, string[]>? LoadVolumeStartupCheckpoint(VolumeArenaState volumeState, string[] roots)
+    {
+        var cursorPath = volumeState.SnapshotPath + ".pending.json";
+        try
+        {
+            if (!File.Exists(cursorPath)) return null;
+            var saved = JsonSerializer.Deserialize<Dictionary<string, string[]>>(File.ReadAllText(cursorPath));
+            if (saved is null) return null;
+            var pending = new Dictionary<string, string[]>(saved, StringComparer.OrdinalIgnoreCase);
+            if (pending.Count != roots.Length || roots.Any(root =>
+                    !pending.TryGetValue(root, out var directories) || directories is null ||
+                    directories.Any(directory => string.IsNullOrWhiteSpace(directory) || !IsPathInsideAnyRoot(directory, [root]))))
+                return null;
+
+            return volumeState.Arena.TryLoadSnapshot(volumeState.SnapshotPath + ".pending.bin") ? pending : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+            Trace.TraceWarning($"Could not load volume index checkpoint: {exception.Message}");
+            return null;
+        }
+    }
+
     private Dictionary<string, string[]>? LoadStartupCheckpoint(string[] roots)
     {
         if (_snapshotPath is null) return null;
@@ -1985,22 +2033,43 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
 
     private void RecordStartupProgress(string root, IReadOnlyCollection<string> remaining)
     {
-        if (_startupPendingDirectories is not { } pending || _snapshotPath is null || _disposed) return;
+        if (_startupPendingDirectories is not { } pending || _disposed) return;
+        if (!IsPerVolumeMode && _snapshotPath is null) return;
         if (remaining.Count > 0 && _lastStartupCheckpoint != 0 &&
             Stopwatch.GetElapsedTime(_lastStartupCheckpoint) < TimeSpan.FromSeconds(15)) return;
 
         pending[root] = remaining.ToArray();
-        var cursorPath = _snapshotPath + ".pending.json";
         try
         {
-            VolumeArenaState singleState;
-            lock (_sync)
+            VolumeArenaState targetState;
+            string baseSnapshotPath;
+            Dictionary<string, string[]> payload;
+            if (IsPerVolumeMode)
             {
-                singleState = GetOrCreateVolumeLocked(string.Empty);
+                string volKey = VolumeIdentity.NormalizeVolumeRoot(root);
+                lock (_sync)
+                {
+                    targetState = GetOrCreateVolumeLocked(volKey);
+                }
+                baseSnapshotPath = targetState.SnapshotPath;
+                payload = pending
+                    .Where(kvp => string.Equals(VolumeIdentity.NormalizeVolumeRoot(kvp.Key), volKey, StringComparison.OrdinalIgnoreCase))
+                    .ToDictionary(kvp => kvp.Key, kvp => kvp.Value, StringComparer.OrdinalIgnoreCase);
             }
-            if (!singleState.Arena.TrySaveSnapshot(_snapshotPath + ".pending.bin")) return;
+            else
+            {
+                lock (_sync)
+                {
+                    targetState = GetOrCreateVolumeLocked(string.Empty);
+                }
+                baseSnapshotPath = _snapshotPath!;
+                payload = pending;
+            }
+
+            if (!targetState.Arena.TrySaveSnapshot(baseSnapshotPath + ".pending.bin")) return;
+            var cursorPath = baseSnapshotPath + ".pending.json";
             var temporary = cursorPath + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(pending));
+            File.WriteAllText(temporary, JsonSerializer.Serialize(payload));
             File.Move(temporary, cursorPath, overwrite: true);
             _lastStartupCheckpoint = Stopwatch.GetTimestamp();
         }
@@ -2379,8 +2448,22 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
     {
         try
         {
-            File.Delete(_snapshotPath + ".pending.json");
-            File.Delete(_snapshotPath + ".pending.bin");
+            if (_snapshotPath is not null)
+            {
+                File.Delete(_snapshotPath + ".pending.json");
+                File.Delete(_snapshotPath + ".pending.bin");
+            }
+
+            VolumeArenaState[] volumes;
+            lock (_sync)
+            {
+                volumes = _volumes.Values.ToArray();
+            }
+            foreach (var vol in volumes)
+            {
+                File.Delete(vol.SnapshotPath + ".pending.json");
+                File.Delete(vol.SnapshotPath + ".pending.bin");
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

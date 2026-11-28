@@ -24,7 +24,8 @@
         <Border Grid.Row="2" Background="#162232" BorderBrush="#25354C" BorderThickness="1" CornerRadius="8" Padding="12">
             <Grid>
                 <!-- Discovered Plugins List -->
-                <ListView x:Name="PluginsListView" Background="Transparent" BorderThickness="0" Foreground="#E2E8F0">
+                <ListView x:Name="PluginsListView" Background="Transparent" BorderThickness="0" Foreground="#E2E8F0"
+                          ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
                     <ListView.ItemTemplate>
                         <DataTemplate>
                             <Border Margin="0,0,0,8" Padding="12" Background="#1E2D42" BorderBrush="#334766" BorderThickness="1" CornerRadius="6">

@@ -46,6 +46,7 @@ public partial class SettingsDrawer : UserControl
         var appSettings = AppSettingsStore.Current;
         UseNativeShellMenuCheckBox.IsChecked = appSettings.UseNativeShellContextMenu;
         PersistStashCheckBox.IsChecked = appSettings.PersistStashAcrossRestarts;
+        AlwaysOnTopCheckBox.IsChecked = appSettings.AlwaysOnTop;
 
         foreach (var item in appSettings.CustomContextMenuItems)
         {
@@ -196,6 +197,7 @@ public partial class SettingsDrawer : UserControl
             UseNativeShellContextMenu = UseNativeShellMenuCheckBox.IsChecked == true,
             IsAiFeaturesEnabled = current.IsAiFeaturesEnabled,
             PersistStashAcrossRestarts = persistStash,
+            AlwaysOnTop = AlwaysOnTopCheckBox.IsChecked == true,
             CustomContextMenuItems = _customMenuItems.ToList()
         }))
         {

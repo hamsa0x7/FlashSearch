@@ -17,6 +17,9 @@ public sealed class AppUserSettings
     public bool UseNativeShellContextMenu { get; set; }
     public bool IsAiFeaturesEnabled { get; set; }
     public bool PersistStashAcrossRestarts { get; set; } = true;
+    public bool AlwaysOnTop { get; set; }
+    public List<string> ActionCardOrder { get; set; } = new();
+    public Dictionary<string, double> ActionCardHeights { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<CustomContextMenuItem> CustomContextMenuItems { get; set; } = new();
 }
 
@@ -40,6 +43,8 @@ internal static class AppSettingsStore
                 if (loaded is not null)
                 {
                     loaded.CustomContextMenuItems ??= new List<CustomContextMenuItem>();
+                    loaded.ActionCardOrder ??= new List<string>();
+                    loaded.ActionCardHeights ??= new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
                     _current = loaded;
                     return loaded;
                 }

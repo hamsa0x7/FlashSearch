@@ -1121,17 +1121,10 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
             var sw = Stopwatch.StartNew();
             var query = new SearchQuery(queryText, category);
             var engineTask = Task.Run(() => _searchEngine.SearchAsync(query, token), token);
-            var providerTask = _pluginRegistry.QuerySearchProvidersAsync(query, token);
+            var providerTask = Task.Run(() => _pluginRegistry.QuerySearchProvidersAsync(query, token), token);
             await Task.WhenAll(engineTask, providerTask);
             var items = engineTask.Result;
             var providerItems = providerTask.Result;
-
-            IReadOnlyList<SearchResultItem> aiItems = Array.Empty<SearchResultItem>();
-            if (IsAiFeaturesEnabled && !string.IsNullOrWhiteSpace(queryText) && queryText.Trim().Length >= 2)
-            {
-                var candidatePaths = await GetCachedImageCandidatePathsAsync(token);
-                aiItems = await _pluginRegistry.QueryAiPluginsAsync(query, candidatePaths, aiEnabled: true, token);
-            }
 
             sw.Stop();
             token.ThrowIfCancellationRequested();
@@ -1145,7 +1138,7 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
                 ? items
                 : items.Where(item => item.FullPath.StartsWith(scope, StringComparison.OrdinalIgnoreCase)).ToArray();
 
-            var merged = new List<SearchResultItem>(providerItems.Count + scopedEngineItems.Count + aiItems.Count);
+            var merged = new List<SearchResultItem>(providerItems.Count + scopedEngineItems.Count);
             var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var p in providerItems)
             {
@@ -1154,13 +1147,6 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
             foreach (var f in scopedEngineItems)
             {
                 if (seenPaths.Add(f.FullPath)) merged.Add(f);
-            }
-            foreach (var a in aiItems)
-            {
-                if (string.IsNullOrWhiteSpace(scope) || a.FullPath.StartsWith(scope, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (seenPaths.Add(a.FullPath)) merged.Add(a);
-                }
             }
             var filteredItems = merged.ToArray();
 
@@ -1197,6 +1183,11 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
             StatusText = Results.Count == 0
                 ? string.IsNullOrWhiteSpace(queryText) ? "No indexed files are available." : $"No results for ‘{queryText}’."
                 : $"Found {Results.Count:N0} items in {sw.Elapsed.TotalMilliseconds:F2}ms";
+
+            if (IsAiFeaturesEnabled && !string.IsNullOrWhiteSpace(queryText) && queryText.Trim().Length >= 2)
+            {
+                _ = AppendAiResultsAsync(query, scope, token);
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException or InvalidOperationException)
@@ -1284,6 +1275,52 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
         registry.Register(new OcrImageSearchPlugin(new WindowsMediaOcrExtractor()));
         registry.Register(new DocumentSummaryPlugin());
         return registry;
+    }
+
+    private async Task AppendAiResultsAsync(SearchQuery query, string? scope, CancellationToken token)
+    {
+        try
+        {
+            var candidatePaths = await GetCachedImageCandidatePathsAsync(token).ConfigureAwait(false);
+            var aiItems = await _pluginRegistry.QueryAiPluginsAsync(query, candidatePaths, aiEnabled: true, token).ConfigureAwait(false);
+            if (token.IsCancellationRequested || aiItems.Count == 0) return;
+
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher is null) return;
+
+            await dispatcher.InvokeAsync(() =>
+            {
+                if (token.IsCancellationRequested || _disposed) return;
+
+                var existing = new HashSet<string>(Results.Select(r => r.FullPath), StringComparer.OrdinalIgnoreCase);
+                bool addedAny = false;
+                foreach (var a in aiItems)
+                {
+                    if (!string.IsNullOrWhiteSpace(scope) && !a.FullPath.StartsWith(scope, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    if (existing.Add(a.FullPath))
+                    {
+                        Results.Add(a);
+                        addedAny = true;
+                    }
+                }
+
+                if (addedAny)
+                {
+                    OnPropertyChanged(nameof(HasResults));
+                    OnPropertyChanged(nameof(EmptyResultsVisibility));
+                    SelectedResult ??= Results.FirstOrDefault();
+                    StatusText = $"Found {Results.Count:N0} items (AI/OCR matches included)";
+                }
+            });
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            App.WriteDebugLog("AI", $"Background AI search failed: {ex.Message}");
+        }
     }
 
     private string[] _cachedImagePaths = Array.Empty<string>();

@@ -65,6 +65,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _googleDriveClientSecretsPath = actionSettings.GoogleClientSecretsPath;
         Log("Constructor start");
         InitializeComponent();
+        Topmost = AppSettingsStore.Current.AlwaysOnTop;
+        ApplySavedActionCardLayout();
         Log("InitializeComponent done");
 
         ISearchEngine searchEngine = useMockSearch
@@ -147,6 +149,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         SettingsDrawerControl.CloseRequested += (_, _) => CloseSettingsDrawer();
         SettingsDrawerControl.SettingsSaved += async (_, _) =>
         {
+            Topmost = AppSettingsStore.Current.AlwaysOnTop;
             ViewModel.NotifyRootsChanged();
             await ViewModel.RefreshSearchAsync();
         };
@@ -442,8 +445,200 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 
+    private const string ActionCardDragFormat = "FlashSearch.ActionCardId";
+    private Point _actionCardDragStart;
+    private string? _actionCardDragId;
+
+    private FrameworkElement[] GetActionCardElements() =>
+        new FrameworkElement[] { CardDrive, CardArchive, CardShare, CardTools };
+
+    private void ApplySavedActionCardLayout()
+    {
+        var settings = AppSettingsStore.Current;
+        var cardsById = GetActionCardElements()
+            .Where(c => c.Tag is string)
+            .ToDictionary(c => (string)c.Tag, c => c, StringComparer.OrdinalIgnoreCase);
+
+        if (settings.ActionCardOrder.Count > 0)
+        {
+            var ordered = new List<FrameworkElement>(cardsById.Count);
+            foreach (var id in settings.ActionCardOrder)
+            {
+                if (cardsById.Remove(id, out var card))
+                {
+                    ordered.Add(card);
+                }
+            }
+            ordered.AddRange(cardsById.Values);
+
+            ActionCardsHost.Children.Clear();
+            foreach (var card in ordered)
+            {
+                ActionCardsHost.Children.Add(card);
+            }
+            UpdateActionCardMargins();
+        }
+
+        foreach (var card in GetActionCardElements())
+        {
+            if (card.Tag is string id &&
+                settings.ActionCardHeights.TryGetValue(id, out double h) &&
+                h >= 46 && h <= 360)
+            {
+                card.Height = h;
+            }
+        }
+    }
+
+    private void UpdateActionCardMargins()
+    {
+        int count = ActionCardsHost.Children.Count;
+        for (int i = 0; i < count; i++)
+        {
+            if (ActionCardsHost.Children[i] is FrameworkElement el)
+            {
+                el.Margin = i < count - 1 ? new Thickness(0, 0, 0, 12) : new Thickness(0);
+            }
+        }
+    }
+
+    private void PersistActionCardLayout()
+    {
+        var settings = AppSettingsStore.Current;
+        settings.ActionCardOrder = ActionCardsHost.Children
+            .OfType<FrameworkElement>()
+            .Where(c => c.Tag is string)
+            .Select(c => (string)c.Tag)
+            .ToList();
+        foreach (var card in GetActionCardElements())
+        {
+            if (card.Tag is string id && !double.IsNaN(card.Height))
+            {
+                settings.ActionCardHeights[id] = Math.Round(card.Height);
+            }
+        }
+        AppSettingsStore.Save(settings);
+    }
+
+    private static bool IsInteractiveCardChild(DependencyObject? source)
+    {
+        while (source is not null)
+        {
+            if (source is System.Windows.Controls.Primitives.ButtonBase or System.Windows.Controls.Primitives.Thumb)
+            {
+                return true;
+            }
+            source = VisualTreeHelper.GetParent(source);
+        }
+        return false;
+    }
+
+    private void OnActionCardMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement card && card.Tag is string id &&
+            !IsInteractiveCardChild(e.OriginalSource as DependencyObject))
+        {
+            _actionCardDragStart = e.GetPosition(ActionCardsHost);
+            _actionCardDragId = id;
+        }
+        else
+        {
+            _actionCardDragId = null;
+        }
+    }
+
+    private void OnActionCardMouseMove(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed || string.IsNullOrEmpty(_actionCardDragId)) return;
+
+        var pos = e.GetPosition(ActionCardsHost);
+        if (Math.Abs(pos.X - _actionCardDragStart.X) < SystemParameters.MinimumHorizontalDragDistance &&
+            Math.Abs(pos.Y - _actionCardDragStart.Y) < SystemParameters.MinimumVerticalDragDistance)
+        {
+            return;
+        }
+
+        if (sender is FrameworkElement card && string.Equals(card.Tag as string, _actionCardDragId, StringComparison.OrdinalIgnoreCase))
+        {
+            var id = _actionCardDragId;
+            _actionCardDragId = null;
+            var data = new DataObject(ActionCardDragFormat, id);
+            DragDrop.DoDragDrop(card, data, DragDropEffects.Move);
+        }
+    }
+
+    private void OnActionCardDragOver(object sender, DragEventArgs e)
+    {
+        if (TryHandleActionCardDragOver(e)) return;
+        e.Effects = DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void OnActionCardDrop(object sender, DragEventArgs e)
+    {
+        TryHandleActionCardDrop(sender, e);
+    }
+
+    private bool TryHandleActionCardDragOver(DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent(ActionCardDragFormat))
+        {
+            e.Effects = DragDropEffects.Move;
+            e.Handled = true;
+            return true;
+        }
+        return false;
+    }
+
+    private bool TryHandleActionCardDrop(object sender, DragEventArgs e)
+    {
+        if (sender is not FrameworkElement targetCard ||
+            !e.Data.GetDataPresent(ActionCardDragFormat) ||
+            e.Data.GetData(ActionCardDragFormat) is not string sourceId)
+        {
+            return false;
+        }
+
+        var sourceCard = GetActionCardElements()
+            .FirstOrDefault(c => string.Equals(c.Tag as string, sourceId, StringComparison.OrdinalIgnoreCase));
+        if (sourceCard is null || ReferenceEquals(sourceCard, targetCard))
+        {
+            e.Handled = true;
+            return true;
+        }
+
+        int targetIndex = ActionCardsHost.Children.IndexOf(targetCard);
+        if (targetIndex >= 0)
+        {
+            ActionCardsHost.Children.Remove(sourceCard);
+            ActionCardsHost.Children.Insert(targetIndex, sourceCard);
+            UpdateActionCardMargins();
+            PersistActionCardLayout();
+        }
+
+        e.Handled = true;
+        return true;
+    }
+
+    private void OnActionCardResizeDelta(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.Primitives.Thumb thumb || thumb.Tag is not string id) return;
+        var card = GetActionCardElements()
+            .FirstOrDefault(c => string.Equals(c.Tag as string, id, StringComparison.OrdinalIgnoreCase));
+        if (card is null) return;
+
+        double current = double.IsNaN(card.Height) ? card.ActualHeight : card.Height;
+        card.Height = Math.Clamp(current + e.VerticalChange, 46, 360);
+    }
+
+    private void OnActionCardResizeCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        PersistActionCardLayout();
+    }
+
     private void OnToolsCardDragOver(object sender, DragEventArgs e)
     {
+        if (TryHandleActionCardDragOver(e)) return;
         if (e.Data.GetDataPresent(DataFormats.FileDrop))
         {
             e.Effects = DragDropEffects.Copy;
@@ -456,6 +651,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private void OnToolsCardDrop(object sender, DragEventArgs e)
     {
+        if (TryHandleActionCardDrop(sender, e)) return;
         if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
         {
             OpenToolsDialog(files, 0);
@@ -1102,11 +1298,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 
-    private void OnUploadDragOver(object sender, DragEventArgs e) =>
+    private void OnUploadDragOver(object sender, DragEventArgs e)
+    {
+        if (TryHandleActionCardDragOver(e)) return;
         e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+    }
 
     private async void OnUploadDrop(object sender, DragEventArgs e)
     {
+        if (TryHandleActionCardDrop(sender, e)) return;
         try
         {
             if (e.Data.GetData(DataFormats.FileDrop) is string[] paths)
@@ -1402,11 +1602,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         return copied;
     }
 
-    private void OnArchiveDragOver(object sender, DragEventArgs e) =>
+    private void OnArchiveDragOver(object sender, DragEventArgs e)
+    {
+        if (TryHandleActionCardDragOver(e)) return;
         e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+    }
 
     private async void OnArchiveDrop(object sender, DragEventArgs e)
     {
+        if (TryHandleActionCardDrop(sender, e)) return;
         try
         {
             if (e.Data.GetData(DataFormats.FileDrop) is string[] paths)
