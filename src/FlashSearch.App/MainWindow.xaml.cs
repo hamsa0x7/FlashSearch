@@ -651,11 +651,77 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         PersistActionCardLayout();
     }
 
+    private void OnResetCategoryClick(object sender, RoutedEventArgs e)
+    {
+        ViewModel.ResetCategoryToAll();
+        SearchTextBox.Focus();
+    }
+
+    private void OnSearchContentsFromEmptyClick(object sender, RoutedEventArgs e)
+    {
+        ViewModel.SearchContentsForCurrentQuery();
+        SearchTextBox.Focus();
+    }
+
+    private static string DescribeDraggedFiles(DragEventArgs e)
+    {
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] paths || paths.Length == 0)
+        {
+            return "items";
+        }
+
+        long totalBytes = 0;
+        int fileCount = 0;
+        foreach (string path in paths)
+        {
+            try
+            {
+                if (File.Exists(path))
+                {
+                    totalBytes += new FileInfo(path).Length;
+                    fileCount++;
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        string countLabel = paths.Length == 1 ? "1 item" : $"{paths.Length:N0} items";
+        return fileCount > 0
+            ? $"{countLabel} ({SearchResultItem.FormatFileSize(totalBytes)})"
+            : countLabel;
+    }
+
+    private void ResetActionCardDropState()
+    {
+        if (TryFindResource("CardBorderDashed") is Brush dashedBrush)
+        {
+            DriveDropBorder.Stroke = dashedBrush;
+            ArchiveDropBorder.Stroke = dashedBrush;
+        }
+        if (TryFindResource("CardBorderSubtle") is Brush subtleBrush)
+        {
+            CardTools.BorderBrush = subtleBrush;
+        }
+        DriveDropHintText.Text = "Drop to upload to My Drive";
+        ArchiveDropHintText.Text = "Drop files · AES-256";
+    }
+
+    private void OnActionCardDragLeave(object sender, DragEventArgs e)
+    {
+        ResetActionCardDropState();
+    }
+
     private void OnToolsCardDragOver(object sender, DragEventArgs e)
     {
         if (TryHandleActionCardDragOver(e)) return;
         if (e.Data.GetDataPresent(DataFormats.FileDrop))
         {
+            if (TryFindResource("RowSelectedBorder") is Brush accent)
+            {
+                CardTools.BorderBrush = accent;
+            }
+            ViewModel.StatusText = $"Drop onto Quick Tools to hash or rename {DescribeDraggedFiles(e)}.";
             e.Effects = DragDropEffects.Copy;
             e.Handled = true;
             return;
@@ -666,6 +732,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private void OnToolsCardDrop(object sender, DragEventArgs e)
     {
+        ResetActionCardDropState();
         if (TryHandleActionCardDrop(sender, e)) return;
         if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
         {
@@ -1336,12 +1403,25 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void OnUploadDragOver(object sender, DragEventArgs e)
     {
         if (TryHandleActionCardDragOver(e)) return;
-        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            if (TryFindResource("RowSelectedBorder") is Brush accent)
+            {
+                DriveDropBorder.Stroke = accent;
+            }
+            DriveDropHintText.Text = $"Drop to upload {DescribeDraggedFiles(e)}";
+            e.Effects = DragDropEffects.Copy;
+        }
+        else
+        {
+            e.Effects = DragDropEffects.None;
+        }
         e.Handled = true;
     }
 
     private async void OnUploadDrop(object sender, DragEventArgs e)
     {
+        ResetActionCardDropState();
         if (TryHandleActionCardDrop(sender, e)) return;
         try
         {
@@ -1641,12 +1721,25 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void OnArchiveDragOver(object sender, DragEventArgs e)
     {
         if (TryHandleActionCardDragOver(e)) return;
-        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            if (TryFindResource("RowSelectedBorder") is Brush accent)
+            {
+                ArchiveDropBorder.Stroke = accent;
+            }
+            ArchiveDropHintText.Text = $"Drop to zip {DescribeDraggedFiles(e)}";
+            e.Effects = DragDropEffects.Copy;
+        }
+        else
+        {
+            e.Effects = DragDropEffects.None;
+        }
         e.Handled = true;
     }
 
     private async void OnArchiveDrop(object sender, DragEventArgs e)
     {
+        ResetActionCardDropState();
         if (TryHandleActionCardDrop(sender, e)) return;
         try
         {

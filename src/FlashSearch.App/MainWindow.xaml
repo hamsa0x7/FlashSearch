@@ -778,19 +778,38 @@
                         </ListBox.ItemTemplate>
                     </ListBox>
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
-                                Visibility="{Binding EmptyResultsVisibility}" IsHitTestVisible="False">
+                                Visibility="{Binding EmptyResultsVisibility}">
                         <!-- Empty-state visual anchor badge -->
-                        <Border Width="48" Height="48" CornerRadius="24" Background="#132338" 
-                                BorderBrush="#1E385B" BorderThickness="1"
+                        <Border Width="48" Height="48" CornerRadius="24" Background="{DynamicResource CardBackgroundDefault}" 
+                                BorderBrush="{DynamicResource CardBorderSubtle}" BorderThickness="1"
                                 HorizontalAlignment="Center" Margin="0,0,0,12">
                             <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol"
-                                       FontSize="20" Foreground="#38BDF8"
+                                       FontSize="20" Foreground="{DynamicResource RowSelectedBorder}"
                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <TextBlock Text="{Binding EmptyResultsText}" FontSize="15" FontWeight="SemiBold"
-                                   Foreground="#D2D9E4" HorizontalAlignment="Center" />
-                        <TextBlock Text="{Binding SearchRootsSummaryText}" FontSize="11" Margin="0,8,0,0"
-                                   Foreground="#8798B0" HorizontalAlignment="Center" />
+                                   Foreground="{DynamicResource SearchResultFileName}" HorizontalAlignment="Center" />
+                        <TextBlock Text="{Binding EmptyResultsHintText}" FontSize="11.5" Margin="0,6,0,0"
+                                   Foreground="{DynamicResource SearchResultDate}" HorizontalAlignment="Center"
+                                   TextWrapping="Wrap" MaxWidth="420" TextAlignment="Center" />
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,12,0,0"
+                                    Visibility="{Binding HasActiveQuery, Converter={StaticResource BoolToVis}}">
+                            <Button Content="Clear scope" Style="{StaticResource CompactPillButtonStyle}"
+                                    Padding="10,4" FontSize="11" Margin="0,0,6,0"
+                                    Command="{Binding ClearScopeCommand}"
+                                    Visibility="{Binding CanClearScopeFromEmptyState, Converter={StaticResource BoolToVis}}" />
+                            <Button Content="All types" Style="{StaticResource CompactPillButtonStyle}"
+                                    Padding="10,4" FontSize="11" Margin="0,0,6,0"
+                                    Click="OnResetCategoryClick"
+                                    Visibility="{Binding CanResetCategoryFromEmptyState, Converter={StaticResource BoolToVis}}" />
+                            <Button Content="Search contents" Style="{StaticResource CompactPillButtonStyle}"
+                                    Padding="10,4" FontSize="11" Margin="0,0,6,0"
+                                    Click="OnSearchContentsFromEmptyClick"
+                                    Visibility="{Binding CanSearchContentsFromEmptyState, Converter={StaticResource BoolToVis}}" />
+                            <Button Content="Exclusions…" Style="{StaticResource CompactPillButtonStyle}"
+                                    Padding="10,4" FontSize="11"
+                                    Click="OnOpenSettingsClick" />
+                        </StackPanel>
                     </StackPanel>
                     </Grid>
 
@@ -1070,11 +1089,11 @@
                         <!-- CARD 1: Google Drive Dropzone (Dashed Border) -->
                         <Grid x:Name="CardDrive" Tag="drive" Height="184" Margin="0,0,0,12" AllowDrop="True"
                               PreviewMouseLeftButtonDown="OnActionCardMouseDown" PreviewMouseMove="OnActionCardMouseMove"
-                              DragOver="OnUploadDragOver" Drop="OnUploadDrop">
+                              DragOver="OnUploadDragOver" DragLeave="OnActionCardDragLeave" Drop="OnUploadDrop">
                             <!-- Background Card Surface -->
                             <Border Background="{DynamicResource CardBackgroundDefault}" CornerRadius="10" />
                             <!-- Dashed Dropzone Border -->
-                            <Rectangle Stroke="{DynamicResource CardBorderDashed}" StrokeDashArray="4 3" StrokeThickness="1" RadiusX="10" RadiusY="10" />
+                            <Rectangle x:Name="DriveDropBorder" Stroke="{DynamicResource CardBorderDashed}" StrokeDashArray="4 3" StrokeThickness="1" RadiusX="10" RadiusY="10" />
 
                             <Grid Margin="12,10,12,10">
                                 <Grid.RowDefinitions>
@@ -1112,8 +1131,8 @@
                                         <Path Stroke="#88B2E8" StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                               Data="M 16.5,22 L 16.5,10 M 12.5,14 L 16.5,10 L 20.5,14" />
                                     </Canvas>
-                                    <TextBlock Text="Drop to upload to My Drive" FontSize="12" Foreground="#94A3B8" 
-                                               HorizontalAlignment="Center" Margin="0,6,0,0" />
+                                    <TextBlock x:Name="DriveDropHintText" Text="Drop to upload to My Drive" FontSize="12" Foreground="#94A3B8" 
+                                               HorizontalAlignment="Center" TextAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,6,0,0" />
                                 </StackPanel>
 
                                 <!-- Bottom: Progress Bar & Upload Pill Button -->
@@ -1160,11 +1179,11 @@
                         <!-- CARD 2: Zip & Archive Dropzone (Dashed Border) -->
                         <Grid x:Name="CardArchive" Tag="archive" Height="94" Margin="0,0,0,12" AllowDrop="True"
                               PreviewMouseLeftButtonDown="OnActionCardMouseDown" PreviewMouseMove="OnActionCardMouseMove"
-                              DragOver="OnArchiveDragOver" Drop="OnArchiveDrop">
+                              DragOver="OnArchiveDragOver" DragLeave="OnActionCardDragLeave" Drop="OnArchiveDrop">
                             <!-- Background Card Surface -->
                             <Border Background="{DynamicResource CardBackgroundDefault}" CornerRadius="10" />
                             <!-- Dashed Dropzone Border -->
-                            <Rectangle Stroke="{DynamicResource CardBorderDashed}" StrokeDashArray="4 3" StrokeThickness="1" RadiusX="10" RadiusY="10" />
+                            <Rectangle x:Name="ArchiveDropBorder" Stroke="{DynamicResource CardBorderDashed}" StrokeDashArray="4 3" StrokeThickness="1" RadiusX="10" RadiusY="10" />
 
                             <Grid Margin="12,10,12,10" VerticalAlignment="Center">
                                 <Grid.RowDefinitions>
@@ -1188,7 +1207,7 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="Drop files · AES-256" FontSize="11" Foreground="#94A3B8"
+                                    <TextBlock x:Name="ArchiveDropHintText" Grid.Column="0" Text="Drop files · AES-256" FontSize="11" Foreground="#94A3B8"
                                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                                     <Button Grid.Column="1" Style="{StaticResource CompactPillButtonStyle}"
                                             AutomationProperties.Name="Create ZIP archive from stashed items"
@@ -1260,7 +1279,7 @@
                                 Background="{DynamicResource CardBackgroundDefault}"
                                 BorderBrush="{DynamicResource CardBorderSubtle}" BorderThickness="1" CornerRadius="10"
                                 Padding="12,0" AllowDrop="True"
-                                DragOver="OnToolsCardDragOver" Drop="OnToolsCardDrop">
+                                DragOver="OnToolsCardDragOver" DragLeave="OnActionCardDragLeave" Drop="OnToolsCardDrop">
                             <Grid VerticalAlignment="Stretch">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />

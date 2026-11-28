@@ -167,6 +167,11 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
                 _searchText = value;
                 OnPropertyChanged(nameof(SearchText));
                 OnPropertyChanged(nameof(EmptyResultsText));
+                OnPropertyChanged(nameof(EmptyResultsHintText));
+                OnPropertyChanged(nameof(HasActiveQuery));
+                OnPropertyChanged(nameof(CanClearScopeFromEmptyState));
+                OnPropertyChanged(nameof(CanResetCategoryFromEmptyState));
+                OnPropertyChanged(nameof(CanSearchContentsFromEmptyState));
                 TriggerSearch();
             }
         }
@@ -262,6 +267,70 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
     public string EmptyResultsText => string.IsNullOrWhiteSpace(SearchText)
         ? "Search your indexed folders"
         : $"No results for ‘{SearchText}’";
+
+    public string EmptyResultsHintText
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(SearchText))
+            {
+                return SearchRootsSummaryText;
+            }
+
+            var hints = new List<string>();
+            if (HasActiveScope)
+            {
+                hints.Add($"Scoped to {ActiveScopeLabel}.");
+            }
+            if (SelectedCategory != FileCategory.All)
+            {
+                hints.Add($"Filtered to {SelectedCategory}.");
+            }
+            if (IsIndexing)
+            {
+                hints.Add("Indexing is still running — more files are arriving.");
+            }
+            if (_searchEngine is IFolderSearchEngine folderEngine)
+            {
+                var offline = folderEngine.SearchRoots
+                    .Where(r => !string.IsNullOrWhiteSpace(r) && !Directory.Exists(r))
+                    .Select(r => Path.GetFileName(r.TrimEnd('\\', '/')) is { Length: > 0 } name ? name : r)
+                    .ToArray();
+                if (offline.Length > 0)
+                {
+                    hints.Add($"Offline folder(s): {string.Join(", ", offline)}.");
+                }
+
+                if (folderEngine.ExcludedPaths.Count > 0)
+                {
+                    hints.Add($"{folderEngine.ExcludedPaths.Count} folder(s) excluded in Settings.");
+                }
+            }
+
+            return hints.Count > 0
+                ? string.Join(" ", hints)
+                : "Try fewer terms, check spelling, or search inside file contents.";
+        }
+    }
+
+    public bool HasActiveQuery => !string.IsNullOrWhiteSpace(SearchText);
+    public bool CanClearScopeFromEmptyState => HasActiveQuery && HasActiveScope;
+    public bool CanResetCategoryFromEmptyState => HasActiveQuery && SelectedCategory != FileCategory.All;
+    public bool CanSearchContentsFromEmptyState =>
+        HasActiveQuery && !SearchText.TrimStart().StartsWith("content:", StringComparison.OrdinalIgnoreCase);
+
+    public void SearchContentsForCurrentQuery()
+    {
+        if (CanSearchContentsFromEmptyState)
+        {
+            SearchText = $"content:{SearchText.Trim()}";
+        }
+    }
+
+    public void ResetCategoryToAll()
+    {
+        SelectedCategory = FileCategory.All;
+    }
 
     public int StashCount => StashedItems.Count;
     public bool HasStashedItems => StashedItems.Count > 0;
@@ -1172,6 +1241,11 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
                 OnPropertyChanged(nameof(HasResults));
                 OnPropertyChanged(nameof(EmptyResultsVisibility));
                 OnPropertyChanged(nameof(EmptyResultsText));
+                OnPropertyChanged(nameof(EmptyResultsHintText));
+                OnPropertyChanged(nameof(HasActiveQuery));
+                OnPropertyChanged(nameof(CanClearScopeFromEmptyState));
+                OnPropertyChanged(nameof(CanResetCategoryFromEmptyState));
+                OnPropertyChanged(nameof(CanSearchContentsFromEmptyState));
 
                 var restored = !string.IsNullOrEmpty(previousSelectedPath)
                     ? Results.FirstOrDefault(r => string.Equals(r.FullPath, previousSelectedPath, StringComparison.OrdinalIgnoreCase))
@@ -1198,6 +1272,11 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
                 OnPropertyChanged(nameof(HasResults));
                 OnPropertyChanged(nameof(EmptyResultsVisibility));
                 OnPropertyChanged(nameof(EmptyResultsText));
+                OnPropertyChanged(nameof(EmptyResultsHintText));
+                OnPropertyChanged(nameof(HasActiveQuery));
+                OnPropertyChanged(nameof(CanClearScopeFromEmptyState));
+                OnPropertyChanged(nameof(CanResetCategoryFromEmptyState));
+                OnPropertyChanged(nameof(CanSearchContentsFromEmptyState));
                 SelectedResult = null;
                 StatusText = $"Search could not complete: {exception.Message}";
             }
