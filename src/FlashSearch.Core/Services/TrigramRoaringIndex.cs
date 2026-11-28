@@ -220,6 +220,7 @@ public sealed class TrigramRoaringIndex
         lock (_lock)
         {
             var postings = new List<PostingBucket>();
+            var seenTrigrams = new HashSet<ulong>();
             bool hasTrigramTerm = false;
 
             foreach (var term in normalizedTerms)
@@ -233,6 +234,10 @@ public sealed class TrigramRoaringIndex
                 for (int i = 0; i <= term.Length - 3; i++)
                 {
                     ulong key = PackTrigram(term[i], term[i + 1], term[i + 2]);
+                    if (!seenTrigrams.Add(key))
+                    {
+                        continue;
+                    }
                     if (!_trigrams.TryGetValue(key, out var bucket))
                     {
                         // Missing trigram guarantees zero exact matches for this term.

@@ -1,8 +1,6 @@
 using System;
-using System.Collections.Concurrent;
 using System.IO;
-using System.Security.AccessControl;
-using System.Security.Principal;
+using System.Security;
 
 namespace FlashSearch.Core.Services;
 
@@ -18,11 +16,10 @@ public sealed class AclSecurityChecker
     private static readonly string UsersRootPath =
         Path.GetDirectoryName(CurrentUserProfilePath) ?? @"C:\Users";
 
-    private readonly ConcurrentDictionary<string, bool> _accessCache = new(StringComparer.OrdinalIgnoreCase);
-
     /// <summary>
     /// Checks whether the current user has access to the specified path.
     /// Returns true if accessible, false if access is denied by Windows ACLs.
+    /// Evaluates live ACLs so revoked permissions take effect immediately.
     /// </summary>
     public bool CanCurrentUserAccess(string path)
     {
@@ -38,41 +35,29 @@ public sealed class AclSecurityChecker
                 ? Path.Combine(UsersRootPath, relative[..nextSlash])
                 : Path.Combine(UsersRootPath, relative);
 
-            if (_accessCache.TryGetValue(profileRoot, out bool profileCached))
+            if (!TestDirectoryAccess(profileRoot))
             {
-                return profileCached;
+                return false;
             }
-
-            bool profileAccessible = TestDirectoryAccess(profileRoot);
-            _accessCache.TryAdd(profileRoot, profileAccessible);
-            return profileAccessible;
         }
 
-        string? dirToCheck = Directory.Exists(path) ? path : Path.GetDirectoryName(path);
-        if (string.IsNullOrEmpty(dirToCheck))
+        if (Directory.Exists(path))
         {
-            return true;
+            return TestDirectoryAccess(path);
         }
 
-        if (_accessCache.TryGetValue(dirToCheck, out bool cached))
+        string? dirToCheck = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dirToCheck) && !TestDirectoryAccess(dirToCheck))
         {
-            return cached;
+            return false;
         }
 
-        bool accessible = TestDirectoryAccess(dirToCheck);
-        _accessCache.TryAdd(dirToCheck, accessible);
-        return accessible;
+        return File.Exists(path) ? TestFileAccess(path) : !string.IsNullOrEmpty(dirToCheck);
     }
 
     public void Invalidate(string path)
     {
-        if (string.IsNullOrWhiteSpace(path)) return;
-        _accessCache.TryRemove(path, out _);
-        string? parent = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(parent))
-        {
-            _accessCache.TryRemove(parent, out _);
-        }
+        // Live ACL checks do not retain allow decisions; kept for API compatibility.
     }
 
     private static bool TestDirectoryAccess(string directoryPath)
@@ -82,20 +67,47 @@ public sealed class AclSecurityChecker
             if (!Directory.Exists(directoryPath)) return false;
 
             // Probe directory enumeration permission
-            _ = Directory.EnumerateFileSystemEntries(directoryPath).GetEnumerator().MoveNext();
+            using var enumerator = Directory.EnumerateFileSystemEntries(directoryPath).GetEnumerator();
+            _ = enumerator.MoveNext();
             return true;
         }
         catch (UnauthorizedAccessException)
         {
             return false;
         }
-        catch (System.Security.SecurityException)
+        catch (SecurityException)
         {
             return false;
         }
         catch (IOException)
         {
             return false;
+        }
+    }
+
+    private static bool TestFileAccess(string filePath)
+    {
+        try
+        {
+            using var fs = new FileStream(
+                filePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+        catch (SecurityException)
+        {
+            return false;
+        }
+        catch (IOException)
+        {
+            // File may be exclusively locked by another process; not an ACL denial.
+            return File.Exists(filePath);
         }
     }
 }

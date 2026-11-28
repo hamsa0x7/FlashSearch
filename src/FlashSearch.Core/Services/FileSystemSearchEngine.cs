@@ -400,6 +400,17 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                     if (_startupPendingDirectories is not null)
                         ClearStartupCheckpoint();
                 }
+
+                if (_options.EnableWatchers && _options.EnableOfflineCatchUp && !_disposed)
+                {
+                    var warmRoots = activeRoots
+                        .Where(r => !rootsToScan.Contains(r, StringComparer.OrdinalIgnoreCase))
+                        .ToArray();
+                    if (warmRoots.Length > 0)
+                    {
+                        _ = CatchUpAfterSnapshotAsync(warmRoots, _shutdown.Token);
+                    }
+                }
                 IndexChanged?.Invoke();
                 var errors = totalSkippedEntries + (_settingsLoadError is null ? 0 : 1);
                 string[] monitoringErrors;
@@ -833,6 +844,13 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
 
             if (parsed.HasPostFilters)
             {
+                if (parsed.MinSizeBytes.HasValue || parsed.MaxSizeBytes.HasValue)
+                {
+                    arenaItems = arenaItems
+                        .Select(item => item.MetadataDeferred ? ResolveDeferredMetadata(item) : item)
+                        .OfType<SearchResultItem>()
+                        .ToArray();
+                }
                 arenaItems = arenaItems.Where(parsed.MatchesItem).ToArray();
             }
 
@@ -886,6 +904,11 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
             {
                 providerCancellation?.Dispose();
             }
+        }
+
+        if (parsed.HasPostFilters && indexedItems.Count > 0)
+        {
+            indexedItems = indexedItems.Where(parsed.MatchesItem).ToList();
         }
 
         if (HasFullUniqueResultPage(indexedItems, query.MaxResults))
@@ -1501,6 +1524,19 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
         {
             await _indexLock.WaitAsync().ConfigureAwait(false);
             lockAcquired = true;
+            string[] currentRoots;
+            lock (_sync)
+            {
+                currentRoots = _indexedRoots.ToArray();
+            }
+            changes = changes
+                .Where(c => IsPathInsideAnyRoot(c.Path, currentRoots) ||
+                            currentRoots.Any(r => string.Equals(r, c.RootPath, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+            if (changes.Count == 0)
+            {
+                return;
+            }
             IsIndexing = true;
             ReportProgress(new SearchIndexProgress(string.Empty, IndexedItemCount, 0, 0, false));
             var skippedEntries = 0;
@@ -2054,13 +2090,17 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                 }
             }
 
+            bool snapshotSaved = true;
             if (anyChanges)
             {
-                SaveSnapshots();
+                snapshotSaved = SaveSnapshots();
                 IndexChanged?.Invoke();
             }
 
-            SaveUsnCursors(roots, updatedCursors);
+            if (snapshotSaved)
+            {
+                SaveUsnCursors(roots, updatedCursors);
+            }
             ReportProgress(new SearchIndexProgress(roots.FirstOrDefault() ?? string.Empty, IndexedItemCount, 0, 0, true,
                 null, IndexStateKind.Ready, "Index up to date"));
         }
@@ -2139,6 +2179,11 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                             if (exists)
                             {
                                 seenIds.Add(existingId);
+                                if (vol.Arena.TryGetRecordSizeBytes(existingId, out long existingSize) &&
+                                    existingSize != fileInfo.Length)
+                                {
+                                    pendingBatch.Add(CreateItemFromFileInfo(fileInfo));
+                                }
                             }
                             else
                             {
@@ -2372,7 +2417,7 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
 
             foreach (var path in roots)
             {
-                if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path) && !IsExcluded(path))
+                if (!string.IsNullOrWhiteSpace(path) && !IsExcluded(path))
                 {
                     var fullPath = Path.GetFullPath(path);
                     if (!_indexedRoots.Contains(fullPath, StringComparer.OrdinalIgnoreCase))
@@ -2896,6 +2941,10 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                 {
                     allSaved = false;
                 }
+                else if (!vol.Arena.HasWriteAheadLog)
+                {
+                    vol.Arena.AttachWriteAheadLog(vol.SnapshotPath);
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -3076,18 +3125,21 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
         var lockAcquired = _indexLock.Wait(TimeSpan.FromSeconds(2));
         try
         {
-            if (_isInitialized)
+            if (lockAcquired)
             {
-                SaveSnapshots();
-            }
-
-            lock (_sync)
-            {
-                foreach (var vol in _volumes.Values)
+                if (_isInitialized)
                 {
-                    vol.Dispose();
+                    SaveSnapshots();
                 }
-                _volumes.Clear();
+
+                lock (_sync)
+                {
+                    foreach (var vol in _volumes.Values)
+                    {
+                        vol.Dispose();
+                    }
+                    _volumes.Clear();
+                }
             }
         }
         finally

@@ -28,6 +28,9 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter Property="Foreground" Value="#E2E8F0" />
                             </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="TabBorder" Property="BorderBrush" Value="#7DD3FC" />
+                            </Trigger>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter Property="Foreground" Value="#FFFFFF" />
                                 <Setter Property="FontWeight" Value="SemiBold" />
@@ -57,6 +60,10 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="#7DD3FC" />
                             </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#FFFFFF" />
+                                <Setter TargetName="Bd" Property="BorderThickness" Value="1.5" />
+                            </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="#0284C7" />
                             </Trigger>
@@ -85,6 +92,9 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="#283A56" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#38BDF8" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -149,7 +159,8 @@
                         <TextBlock Text="Folders actively indexed and watched by FlashSearch."
                                    FontSize="11" Foreground="#8798B0" Margin="0,2,0,8" />
                         <ListBox x:Name="RootsListBox" Height="108" Background="#0B1220" BorderBrush="#2B3E58"
-                                 Foreground="#E2E8F0" FontSize="11.5" Margin="0,0,0,8" />
+                                 Foreground="#E2E8F0" FontSize="11.5" Margin="0,0,0,8"
+                                 AutomationProperties.Name="Indexed folders" />
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
                             <Button Content="Add Folder…" Click="OnAddRootClick" Style="{StaticResource DrawerPrimaryBtnStyle}" Margin="0,0,6,0" />
                             <Button Content="Remove" Click="OnRemoveRootClick" Style="{StaticResource DrawerSecondaryBtnStyle}" Margin="0,0,6,0" />
@@ -160,7 +171,8 @@
                         <TextBlock Text="Paths or folder names (e.g. D:\ or node_modules) are skipped."
                                    FontSize="11" Foreground="#8798B0" Margin="0,2,0,8" />
                         <ListBox x:Name="ExclusionsListBox" Height="96" Background="#0B1220" BorderBrush="#2B3E58"
-                                 Foreground="#E2E8F0" FontSize="11.5" Margin="0,0,0,8" />
+                                 Foreground="#E2E8F0" FontSize="11.5" Margin="0,0,0,8"
+                                 AutomationProperties.Name="Excluded drives and folders" />
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -170,9 +182,11 @@
                             </Grid.ColumnDefinitions>
                             <TextBox x:Name="ExclusionInputBox" Grid.Column="0" Background="#0B1220" Foreground="#F8FAFC"
                                      BorderBrush="#2B3E58" Padding="8,5" FontSize="11.5" Margin="0,0,6,0"
+                                     AutomationProperties.Name="Exclusion path or folder name"
                                      ToolTip="Enter a drive or folder name to exclude" />
                             <Button Grid.Column="1" Content="Add" Click="OnAddExclusionClick" Style="{StaticResource DrawerPrimaryBtnStyle}" Margin="0,0,5,0" />
-                            <Button Grid.Column="2" Content="…" Click="OnBrowseExclusionClick" Style="{StaticResource DrawerSecondaryBtnStyle}" Margin="0,0,5,0" ToolTip="Browse folder" />
+                            <Button Grid.Column="2" Content="…" Click="OnBrowseExclusionClick" Style="{StaticResource DrawerSecondaryBtnStyle}" Margin="0,0,5,0"
+                                    AutomationProperties.Name="Browse exclusion folder" ToolTip="Browse folder" />
                             <Button Grid.Column="3" Content="Del" Click="OnRemoveExclusionClick" Style="{StaticResource DrawerSecondaryBtnStyle}" />
                         </Grid>
                     </StackPanel>
@@ -187,7 +201,8 @@
                         <TextBlock Text="Placeholders: {path}, {dir}, {name}"
                                    FontSize="11" Foreground="#8798B0" Margin="0,2,0,8" />
                         <ListBox x:Name="CustomMenuListBox" Height="124" Background="#0B1220" BorderBrush="#2B3E58"
-                                 Foreground="#E2E8F0" FontSize="11.5" Margin="0,0,0,10">
+                                 Foreground="#E2E8F0" FontSize="11.5" Margin="0,0,0,10"
+                                 AutomationProperties.Name="Custom context menu items">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <StackPanel Margin="2">
@@ -203,11 +218,11 @@
                         </ListBox>
 
                         <TextBlock Text="Label" FontSize="11" Foreground="#94A3B8" Margin="0,0,0,3" />
-                        <TextBox x:Name="MenuLabelBox" Background="#0B1220" Foreground="#F8FAFC" BorderBrush="#2B3E58" Padding="8,4" FontSize="11.5" Margin="0,0,0,8" />
+                        <TextBox x:Name="MenuLabelBox" AutomationProperties.Name="Menu item label" Background="#0B1220" Foreground="#F8FAFC" BorderBrush="#2B3E58" Padding="8,4" FontSize="11.5" Margin="0,0,0,8" />
                         <TextBlock Text="Command / App" FontSize="11" Foreground="#94A3B8" Margin="0,0,0,3" />
-                        <TextBox x:Name="MenuCommandBox" Background="#0B1220" Foreground="#F8FAFC" BorderBrush="#2B3E58" Padding="8,4" FontSize="11.5" Margin="0,0,0,8" />
+                        <TextBox x:Name="MenuCommandBox" AutomationProperties.Name="Menu item command or app" Background="#0B1220" Foreground="#F8FAFC" BorderBrush="#2B3E58" Padding="8,4" FontSize="11.5" Margin="0,0,0,8" />
                         <TextBlock Text="Arguments" FontSize="11" Foreground="#94A3B8" Margin="0,0,0,3" />
-                        <TextBox x:Name="MenuArgsBox" Text="&quot;{path}&quot;" Background="#0B1220" Foreground="#F8FAFC" BorderBrush="#2B3E58" Padding="8,4" FontSize="11.5" Margin="0,0,0,10" />
+                        <TextBox x:Name="MenuArgsBox" AutomationProperties.Name="Menu item arguments" Text="&quot;{path}&quot;" Background="#0B1220" Foreground="#F8FAFC" BorderBrush="#2B3E58" Padding="8,4" FontSize="11.5" Margin="0,0,0,10" />
 
                         <StackPanel Orientation="Horizontal">
                             <Button Content="Add Item" Click="OnAddMenuItemClick" Style="{StaticResource DrawerPrimaryBtnStyle}" Margin="0,0,6,0" />

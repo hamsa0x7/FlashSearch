@@ -185,16 +185,10 @@ public static class SimdContentScanner
         out string matchText,
         out string after)
     {
-        int line = 1;
-        int lineStart = 0;
-        for (int i = 0; i < matchOffset; i++)
-        {
-            if (haystack[i] == (byte)'\n')
-            {
-                line++;
-                lineStart = i + 1;
-            }
-        }
+        var prefixSpan = haystack[..matchOffset];
+        int line = 1 + prefixSpan.Count((byte)'\n');
+        int lastNewline = prefixSpan.LastIndexOf((byte)'\n');
+        int lineStart = lastNewline >= 0 ? lastNewline + 1 : 0;
 
         int lineEnd = matchOffset + matchLength;
         while (lineEnd < haystack.Length && haystack[lineEnd] is not ((byte)'\n' or (byte)'\r'))

@@ -125,7 +125,9 @@ public sealed class PrefixFstIndex
             return results;
         }
 
-        var seen = new HashSet<uint>();
+        var exactSeen = new HashSet<uint>();
+        var d1Seen = new HashSet<uint>();
+        var d2Seen = new HashSet<uint>();
         var exactBucket = new List<uint>();
         var d1Bucket = new List<uint>();
         var d2Bucket = new List<uint>();
@@ -135,7 +137,7 @@ public sealed class PrefixFstIndex
         {
             if (_entries.TryGetValue(normalizedTerm, out var exactVal))
             {
-                AppendRecordIds(exactVal, exactBucket, seen, maxCandidates);
+                AppendRecordIds(exactVal, exactBucket, exactSeen, maxCandidates);
             }
 
             // O(1) SymSpell symmetric-delete lookup: generate <= maxEditDistance deletes of the
@@ -164,16 +166,17 @@ public sealed class PrefixFstIndex
                     int dist = SmithWatermanScorer.BoundedDamerauLevenshtein(candidate, normalizedTerm, maxEditDistance);
                     if (dist > maxEditDistance || !_entries.TryGetValue(candidate, out var val)) continue;
 
-                    if (dist == 0) AppendRecordIds(val, exactBucket, seen, maxCandidates);
-                    else if (dist == 1) AppendRecordIds(val, d1Bucket, seen, maxCandidates);
-                    else AppendRecordIds(val, d2Bucket, seen, maxCandidates);
+                    if (dist == 0) AppendRecordIds(val, exactBucket, exactSeen, maxCandidates);
+                    else if (dist == 1) AppendRecordIds(val, d1Bucket, d1Seen, maxCandidates);
+                    else AppendRecordIds(val, d2Bucket, d2Seen, maxCandidates);
                 }
             }
         }
 
-        AppendUpTo(results, exactBucket, maxCandidates);
-        AppendUpTo(results, d1Bucket, maxCandidates);
-        AppendUpTo(results, d2Bucket, maxCandidates);
+        var mergedSeen = new HashSet<uint>();
+        AppendUniqueUpTo(results, exactBucket, mergedSeen, maxCandidates);
+        AppendUniqueUpTo(results, d1Bucket, mergedSeen, maxCandidates);
+        AppendUniqueUpTo(results, d2Bucket, mergedSeen, maxCandidates);
         return results;
     }
 
@@ -270,11 +273,15 @@ public sealed class PrefixFstIndex
         }
     }
 
-    private static void AppendUpTo(List<uint> dest, List<uint> source, int maxCount)
+    private static void AppendUniqueUpTo(List<uint> dest, List<uint> source, HashSet<uint> seen, int maxCount)
     {
         for (int i = 0; i < source.Count && dest.Count < maxCount; i++)
         {
-            dest.Add(source[i]);
+            uint id = source[i];
+            if (seen.Add(id))
+            {
+                dest.Add(id);
+            }
         }
     }
 }

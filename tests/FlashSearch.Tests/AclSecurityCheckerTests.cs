@@ -77,9 +77,9 @@ public class AclSecurityCheckerTests
             security.AddAccessRule(denyRule);
             dirInfo.SetAccessControl(security);
 
-            // FileSystemSearchEngine must fail closed and not return the denied path
-            _checker.Invalidate(restrictedDir);
+            // FileSystemSearchEngine must fail closed without manual cache invalidation
             Assert.False(_checker.CanCurrentUserAccess(secretFile));
+            Assert.Empty(await engine.SearchAsync(new SearchQuery("acl-secret-report")));
         }
         finally
         {

@@ -1,10 +1,14 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -21,7 +25,7 @@ public sealed record LocalSendPeer(
     string DeviceModel);
 
 /// <summary>
-/// LAN peer discovery and HTTP file transfer client compatible with LocalSend v2 protocol (MIT reference).
+/// LAN peer discovery and HTTPS file transfer client compatible with LocalSend v2 protocol (MIT reference).
 /// </summary>
 public sealed class LocalSendShareService : IDisposable
 {
@@ -29,10 +33,63 @@ public sealed class LocalSendShareService : IDisposable
     public const string MulticastGroup = "224.0.0.167";
 
     private readonly HttpClient _httpClient;
+    private readonly bool _ownsHttpClient;
+    private readonly ConcurrentDictionary<string, string> _expectedPeerFingerprints = new(StringComparer.OrdinalIgnoreCase);
 
     public LocalSendShareService(HttpClient? httpClient = null)
     {
-        _httpClient = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        if (httpClient is not null)
+        {
+            _httpClient = httpClient;
+            _ownsHttpClient = false;
+            return;
+        }
+
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            ConnectTimeout = TimeSpan.FromSeconds(15),
+            SslOptions = new SslClientAuthenticationOptions
+            {
+                RemoteCertificateValidationCallback = ValidatePeerCertificate
+            }
+        };
+        _httpClient = new HttpClient(handler)
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+        _ownsHttpClient = true;
+    }
+
+    private bool ValidatePeerCertificate(
+        object sender,
+        X509Certificate? certificate,
+        X509Chain? chain,
+        SslPolicyErrors sslPolicyErrors)
+    {
+        if (sslPolicyErrors == SslPolicyErrors.None)
+        {
+            return true;
+        }
+
+        if (certificate is null || sslPolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNotAvailable))
+        {
+            return false;
+        }
+
+        // LocalSend peers generate self-signed HTTPS certificates whose SHA-256 fingerprint
+        // is advertised in the peer announcement. Verify against the pinned fingerprint.
+        if (sender is SslStream sslStream &&
+            !string.IsNullOrEmpty(sslStream.TargetHostName) &&
+            _expectedPeerFingerprints.TryGetValue(sslStream.TargetHostName, out string? expectedFingerprint) &&
+            !string.IsNullOrWhiteSpace(expectedFingerprint))
+        {
+            using var x509 = new X509Certificate2(certificate);
+            string actualSha256 = Convert.ToHexString(x509.GetCertHash(HashAlgorithmName.SHA256));
+            return string.Equals(actualSha256, expectedFingerprint, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
     }
 
     public async Task<IReadOnlyList<LocalSendPeer>> DiscoverPeersAsync(
@@ -55,7 +112,7 @@ public sealed class LocalSendShareService : IDisposable
             deviceType = "desktop",
             fingerprint = $"flashsearch-{Environment.MachineName}",
             port = DefaultPort,
-            protocol = "http",
+            protocol = "https",
             announce = true
         }));
         await udp.SendAsync(probe, probe.Length, new IPEndPoint(IPAddress.Parse(MulticastGroup), DefaultPort)).ConfigureAwait(false);
@@ -93,11 +150,24 @@ public sealed class LocalSendShareService : IDisposable
         {
             using var doc = JsonDocument.Parse(payload.ToArray());
             var root = doc.RootElement;
-            string alias = root.TryGetProperty("alias", out var a) ? a.GetString() ?? "Unknown" : "Unknown";
-            string fp = root.TryGetProperty("fingerprint", out var f) ? f.GetString() ?? remoteAddress.ToString() : remoteAddress.ToString();
-            int port = root.TryGetProperty("port", out var p) && p.TryGetInt32(out int portVal) ? portVal : DefaultPort;
-            string protocol = root.TryGetProperty("protocol", out var pr) ? pr.GetString() ?? "http" : "http";
-            string model = root.TryGetProperty("deviceModel", out var m) ? m.GetString() ?? "Desktop" : "Desktop";
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            string alias = TryGetString(root, "alias") ?? "Unknown";
+            string fp = TryGetString(root, "fingerprint") ?? remoteAddress.ToString();
+            int port = DefaultPort;
+            if (root.TryGetProperty("port", out var p))
+            {
+                if (p.ValueKind != JsonValueKind.Number || !p.TryGetInt32(out port) || port is < 1 or > 65535)
+                {
+                    return false;
+                }
+            }
+
+            string protocol = TryGetString(root, "protocol") ?? "https";
+            string model = TryGetString(root, "deviceModel") ?? "Desktop";
 
             if (fp.StartsWith("flashsearch-", StringComparison.Ordinal))
             {
@@ -113,15 +183,33 @@ public sealed class LocalSendShareService : IDisposable
         }
     }
 
+    private static string? TryGetString(JsonElement obj, string propertyName)
+    {
+        if (!obj.TryGetProperty(propertyName, out var prop))
+        {
+            return null;
+        }
+
+        return prop.ValueKind == JsonValueKind.String ? prop.GetString() : null;
+    }
+
     public async Task<bool> SendFilesAsync(
         LocalSendPeer peer,
         IReadOnlyList<string> filePaths,
         CancellationToken cancellationToken = default)
     {
+        if (peer is null) throw new ArgumentNullException(nameof(peer));
+        if (!string.Equals(peer.Protocol, "https", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
         var existing = filePaths.Where(File.Exists).ToArray();
         if (existing.Length == 0) return false;
 
-        string baseUrl = $"{peer.Protocol}://{peer.Address}:{peer.Port}/api/localsend/v2";
+        _expectedPeerFingerprints[peer.Address.ToString()] = peer.Fingerprint;
+
+        string baseUrl = $"https://{peer.Address}:{peer.Port}/api/localsend/v2";
         var filesMap = new Dictionary<string, object>();
         var idToPath = new Dictionary<string, string>();
 
@@ -157,17 +245,38 @@ public sealed class LocalSendShareService : IDisposable
             new StringContent(prepareBody, Encoding.UTF8, "application/json"),
             cancellationToken).ConfigureAwait(false);
 
+        if (prepareResp.StatusCode == HttpStatusCode.NoContent)
+        {
+            return true;
+        }
+
         if (!prepareResp.IsSuccessStatusCode) return false;
 
         string respJson = await prepareResp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         using var respDoc = JsonDocument.Parse(respJson);
-        string sessionId = respDoc.RootElement.GetProperty("sessionId").GetString() ?? string.Empty;
-        var tokens = respDoc.RootElement.GetProperty("files");
+        if (!respDoc.RootElement.TryGetProperty("sessionId", out var sessionIdProp) ||
+            sessionIdProp.ValueKind != JsonValueKind.String ||
+            !respDoc.RootElement.TryGetProperty("files", out var tokens) ||
+            tokens.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        string sessionId = sessionIdProp.GetString() ?? string.Empty;
+        int uploadedCount = 0;
 
         foreach (var (id, path) in idToPath)
         {
-            if (!tokens.TryGetProperty(id, out var tokenProp)) continue;
+            if (!tokens.TryGetProperty(id, out var tokenProp) || tokenProp.ValueKind != JsonValueKind.String)
+            {
+                return false;
+            }
+
             string token = tokenProp.GetString() ?? string.Empty;
+            if (string.IsNullOrEmpty(token))
+            {
+                return false;
+            }
 
             await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var content = new StreamContent(fs);
@@ -177,10 +286,17 @@ public sealed class LocalSendShareService : IDisposable
                 cancellationToken).ConfigureAwait(false);
 
             if (!uploadResp.IsSuccessStatusCode) return false;
+            uploadedCount++;
         }
 
-        return true;
+        return uploadedCount == idToPath.Count;
     }
 
-    public void Dispose() => _httpClient.Dispose();
+    public void Dispose()
+    {
+        if (_ownsHttpClient)
+        {
+            _httpClient.Dispose();
+        }
+    }
 }

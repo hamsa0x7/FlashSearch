@@ -36,7 +36,7 @@
                                     <StackPanel Grid.Column="0">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="14" Foreground="#FFFFFF" />
-                                            <TextBlock Text="{Binding Version, StringFormat=' (v{0})'}" FontSize="12" Foreground="#64748B" Margin="6,2,0,0" />
+                                            <TextBlock Text="{Binding Version, StringFormat=' (v{0})'}" FontSize="12" Foreground="#94A3B8" Margin="6,2,0,0" />
                                             <Border CornerRadius="4" Padding="6,1" Margin="8,0,0,0" Background="#25354C">
                                                 <TextBlock Text="{Binding CategoryLabel}" FontSize="10" FontWeight="SemiBold" Foreground="#93C5FD" />
                                             </Border>
@@ -46,7 +46,7 @@
                                         </StackPanel>
                                         <TextBlock Text="{Binding Description}" FontSize="12" Foreground="#94A3B8" Margin="0,4,0,0" TextWrapping="Wrap" />
                                         <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-                                            <TextBlock Text="{Binding Id, StringFormat='ID: {0}'}" FontSize="10" Foreground="#64748B" />
+                                            <TextBlock Text="{Binding Id, StringFormat='ID: {0}'}" FontSize="10" Foreground="#94A3B8" />
                                             <TextBlock Text="{Binding ExecutionCountText, StringFormat='  •  {0}'}" FontSize="10" Foreground="#38BDF8" />
                                         </StackPanel>
                                     </StackPanel>
@@ -54,6 +54,7 @@
                                         <CheckBox Content="Enabled" IsChecked="{Binding IsEnabled, Mode=OneWay}"
                                                   Foreground="#CBD5E1" FontSize="11" VerticalAlignment="Center" Margin="8,0,0,0"
                                                   Click="OnTogglePluginEnabledClick"
+                                                  AutomationProperties.Name="{Binding Name, StringFormat='Enable {0}'}"
                                                   ToolTip="Enable or disable this Wasm plugin" />
                                         <Button Content="Retry / Reset" Padding="10,4" FontSize="11" Margin="10,0,0,0"
                                                 Visibility="{Binding CanRetryVisibility}" Click="OnRetryPluginClick"
@@ -67,7 +68,7 @@
 
                 <!-- Empty State -->
                 <StackPanel x:Name="EmptyStatePanel" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Collapsed">
-                    <TextBlock Text="🧩" FontSize="36" HorizontalAlignment="Center" Margin="0,0,0,10" />
+                    <TextBlock Text="🧩" FontSize="36" HorizontalAlignment="Center" Margin="0,0,0,10" Focusable="False" IsHitTestVisible="False" AutomationProperties.Name="" />
                     <TextBlock Text="No Wasm plugins discovered" FontSize="15" FontWeight="SemiBold" Foreground="#FFFFFF" HorizontalAlignment="Center" />
                     <TextBlock Text="Place versioned Wasm plugin bundles in your local plugin directory." 
                                FontSize="12" Foreground="#94A3B8" HorizontalAlignment="Center" Margin="0,6,0,16" />

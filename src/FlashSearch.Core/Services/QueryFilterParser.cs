@@ -60,10 +60,30 @@ public sealed record ParsedQueryFilters(
             return false;
         }
 
-        if (ModifiedAfterUtc.HasValue &&
-            (item.LastModified == DateTime.MinValue || item.LastModified.ToUniversalTime() < ModifiedAfterUtc.Value))
+        if (ModifiedAfterUtc.HasValue)
         {
-            return false;
+            DateTime lastModified = item.LastModified;
+            if (lastModified == DateTime.MinValue && !string.IsNullOrEmpty(item.FullPath))
+            {
+                try
+                {
+                    if (File.Exists(item.FullPath))
+                    {
+                        lastModified = File.GetLastWriteTimeUtc(item.FullPath);
+                    }
+                    else if (Directory.Exists(item.FullPath))
+                    {
+                        lastModified = Directory.GetLastWriteTimeUtc(item.FullPath);
+                    }
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+
+            if (lastModified == DateTime.MinValue || lastModified.ToUniversalTime() < ModifiedAfterUtc.Value)
+            {
+                return false;
+            }
         }
 
         return true;

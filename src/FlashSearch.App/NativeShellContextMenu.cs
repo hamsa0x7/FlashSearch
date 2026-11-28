@@ -296,14 +296,21 @@ internal static class NativeShellContextMenu
     }
 
     [ComImport, Guid("000214F4-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IContextMenu2 : IContextMenu
+    private interface IContextMenu2
     {
+        [PreserveSig] int QueryContextMenu(IntPtr menu, uint indexMenu, uint idCommandFirst, uint idCommandLast, uint flags);
+        [PreserveSig] int InvokeCommand(ref ContextMenuInvokeInfo commandInfo);
+        [PreserveSig] int GetCommandString(UIntPtr commandOffset, uint type, IntPtr reserved, StringBuilder name, uint maxCount);
         [PreserveSig] int HandleMenuMsg(uint message, IntPtr wParam, IntPtr lParam);
     }
 
     [ComImport, Guid("BCFCE0A0-EC17-11D0-8D10-00A0C90F2719"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IContextMenu3 : IContextMenu2
+    private interface IContextMenu3
     {
+        [PreserveSig] int QueryContextMenu(IntPtr menu, uint indexMenu, uint idCommandFirst, uint idCommandLast, uint flags);
+        [PreserveSig] int InvokeCommand(ref ContextMenuInvokeInfo commandInfo);
+        [PreserveSig] int GetCommandString(UIntPtr commandOffset, uint type, IntPtr reserved, StringBuilder name, uint maxCount);
+        [PreserveSig] int HandleMenuMsg(uint message, IntPtr wParam, IntPtr lParam);
         [PreserveSig] int HandleMenuMsg2(uint message, IntPtr wParam, IntPtr lParam, out IntPtr result);
     }
 

@@ -40,6 +40,23 @@ public class RelayCommand : ICommand
     }
 }
 
+public sealed class RangeObservableCollection<T> : ObservableCollection<T>
+{
+    public void ReplaceAll(IEnumerable<T> items)
+    {
+        CheckReentrancy();
+        Items.Clear();
+        foreach (var item in items)
+        {
+            Items.Add(item);
+        }
+
+        OnPropertyChanged(new PropertyChangedEventArgs("Count"));
+        OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+        OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+    }
+}
+
 public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
 {
     private readonly ISearchEngine _searchEngine;
@@ -74,7 +91,7 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
-    public ObservableCollection<SearchResultItem> Results { get; } = new();
+    public RangeObservableCollection<SearchResultItem> Results { get; } = new();
     public ObservableCollection<StashedItem> StashedItems { get; } = new();
     public ObservableCollection<StashedItem> SecondaryStashedItems { get; } = new();
     public ObservableCollection<QuickPaneItem> QuickPaneItems { get; } = new();
@@ -1155,11 +1172,7 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
             if (!isSameResultSet)
             {
                 var previousSelectedPath = SelectedResult?.FullPath;
-                Results.Clear();
-                foreach (var item in filteredItems)
-                {
-                    Results.Add(item);
-                }
+                Results.ReplaceAll(filteredItems);
 
                 OnPropertyChanged(nameof(HasResults));
                 OnPropertyChanged(nameof(EmptyResultsVisibility));

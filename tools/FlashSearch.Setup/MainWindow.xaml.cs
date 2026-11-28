@@ -11,6 +11,8 @@ namespace FlashSearch.Setup;
 
 public partial class MainWindow : Window
 {
+    private bool _isInstalling;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -37,6 +39,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        _isInstalling = true;
         InstallButton.IsEnabled = false;
         InstallProgress.Visibility = Visibility.Visible;
         InstallProgress.IsIndeterminate = true;
@@ -55,6 +58,7 @@ public partial class MainWindow : Window
 
             await Task.Run(() => PerformInstall(installDir, createStartMenu, createDesktop));
 
+            _isInstalling = false;
             InstallProgress.IsIndeterminate = false;
             InstallProgress.Value = 100;
             StatusText.Text = "Installation complete.";
@@ -69,6 +73,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            _isInstalling = false;
             InstallProgress.Visibility = Visibility.Collapsed;
             InstallButton.IsEnabled = true;
             StatusText.Text = $"Install failed: {ex.Message}";
@@ -109,7 +114,7 @@ public partial class MainWindow : Window
             $"if exist \"{startMenuFolder}\" rmdir /S /Q \"{startMenuFolder}\"\r\n" +
             $"if exist \"{desktopShortcut}\" del /F /Q \"{desktopShortcut}\"\r\n" +
             $"reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FlashSearch\" /f >nul 2>&1\r\n" +
-            $"start /b \"\" cmd /c \"timeout /t 1 /nobreak >nul & rmdir /S /Q \\\"{installDir}\\\"\"\r\n");
+            $"start /b \"\" cmd /c \"timeout /t 1 /nobreak >nul & rmdir /S /Q \"{installDir}\"\"\r\n");
 
         using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\FlashSearch");
         key.SetValue("DisplayName", "FlashSearch");
@@ -134,5 +139,19 @@ public partial class MainWindow : Window
         shortcut.Save();
     }
 
-    private void OnCancelClick(object sender, RoutedEventArgs e) => Close();
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        if (_isInstalling)
+        {
+            e.Cancel = true;
+            return;
+        }
+        base.OnClosing(e);
+    }
+
+    private void OnCancelClick(object sender, RoutedEventArgs e)
+    {
+        if (_isInstalling) return;
+        Close();
+    }
 }

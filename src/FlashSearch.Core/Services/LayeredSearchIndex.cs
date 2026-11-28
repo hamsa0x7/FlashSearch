@@ -33,8 +33,8 @@ public sealed class LayeredSearchIndex : ISearchCandidateIndex
     private void EnsurePrefixFst()
     {
         if (_prefixFstBuilt) return;
-        _prefixFstBuilt = true;
         _deferredPrefixBuilder?.Invoke();
+        _prefixFstBuilt = true;
         _deferredPrefixBuilder = null;
     }
 
@@ -91,7 +91,7 @@ public sealed class LayeredSearchIndex : ISearchCandidateIndex
         {
             // 2. Short query (< 3 chars): FST prefix lookup + Roaring metadata filter
             EnsurePrefixFst();
-            var prefixIds = PrefixFst.QueryExactOrPrefix(normalizedTerms[0], maxCandidates * 2, cancellationToken);
+            var prefixIds = PrefixFst.QueryExactOrPrefix(normalizedTerms[0], int.MaxValue, cancellationToken);
             if (prefixIds.Count > 0)
             {
                 var filtered = Trigrams.FilterCandidates(prefixIds, category, requiredExtension, maxCandidates);
@@ -112,7 +112,7 @@ public sealed class LayeredSearchIndex : ISearchCandidateIndex
             {
                 EnsurePrefixFst();
                 int maxDist = primaryTerm.Length >= 5 ? 2 : 1;
-                var fuzzyIds = PrefixFst.QueryFuzzy(primaryTerm, maxDist, maxCandidates * 2, cancellationToken);
+                var fuzzyIds = PrefixFst.QueryFuzzy(primaryTerm, maxDist, int.MaxValue, cancellationToken);
                 if (fuzzyIds.Count > 0)
                 {
                     var filtered = Trigrams.FilterCandidates(fuzzyIds, category, requiredExtension, maxCandidates);
@@ -128,25 +128,33 @@ public sealed class LayeredSearchIndex : ISearchCandidateIndex
             HashSet<uint>? intersection = null;
             foreach (string term in normalizedTerms)
             {
-                if (term.Length < 2) continue;
-
                 List<uint> termMatches;
-                if (term.Length >= 3 &&
-                    Trigrams.TryQueryCandidates([term], category, requiredExtension, maxCandidates * 4, out var trigramMatches, cancellationToken) &&
+                if (term.Length < 3 || ContainsDigit(term))
+                {
+                    if (term.Length >= 3 &&
+                        Trigrams.TryQueryCandidates([term], category, requiredExtension, int.MaxValue, out var exactTrigramMatches, cancellationToken) &&
+                        exactTrigramMatches.Count > 0)
+                    {
+                        termMatches = exactTrigramMatches;
+                    }
+                    else
+                    {
+                        EnsurePrefixFst();
+                        var exactOrPrefix = PrefixFst.QueryExactOrPrefix(term, int.MaxValue, cancellationToken);
+                        termMatches = Trigrams.FilterCandidates(exactOrPrefix, category, requiredExtension, int.MaxValue);
+                    }
+                }
+                else if (Trigrams.TryQueryCandidates([term], category, requiredExtension, int.MaxValue, out var trigramMatches, cancellationToken) &&
                     trigramMatches.Count > 0)
                 {
                     termMatches = trigramMatches;
                 }
-                else if (!ContainsDigit(term))
+                else
                 {
                     EnsurePrefixFst();
                     int maxDist = term.Length >= 5 ? 2 : 1;
-                    var fuzzy = PrefixFst.QueryFuzzy(term, maxDist, maxCandidates * 2, cancellationToken);
-                    termMatches = Trigrams.FilterCandidates(fuzzy, category, requiredExtension, maxCandidates * 2);
-                }
-                else
-                {
-                    termMatches = new List<uint>();
+                    var fuzzy = PrefixFst.QueryFuzzy(term, maxDist, int.MaxValue, cancellationToken);
+                    termMatches = Trigrams.FilterCandidates(fuzzy, category, requiredExtension, int.MaxValue);
                 }
 
                 if (termMatches.Count == 0)

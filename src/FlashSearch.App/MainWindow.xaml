@@ -142,6 +142,10 @@
                                 <Setter TargetName="BtnBorder" Property="Background" Value="#18FFFFFF" />
                                 <Setter Property="Foreground" Value="#FFFFFF" />
                             </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="BtnBorder" Property="BorderBrush" Value="#38BDF8" />
+                                <Setter TargetName="BtnBorder" Property="BorderThickness" Value="1" />
+                            </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="BtnBorder" Property="Background" Value="#25FFFFFF" />
                             </Trigger>
@@ -163,6 +167,10 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="BtnBorder" Property="Background" Value="#E81123" />
                                 <Setter Property="Foreground" Value="#FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="BtnBorder" Property="BorderBrush" Value="#38BDF8" />
+                                <Setter TargetName="BtnBorder" Property="BorderThickness" Value="1" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -188,6 +196,10 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="IconBorder" Property="Background" Value="#16FFFFFF" />
                                 <Setter Property="Foreground" Value="#FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="IconBorder" Property="BorderBrush" Value="#38BDF8" />
+                                <Setter TargetName="IconBorder" Property="BorderThickness" Value="1" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="IconBorder" Property="Background" Value="#24FFFFFF" />
@@ -342,7 +354,7 @@
                         <!-- Text Input with subtle placeholder hint -->
                         <Grid Grid.Column="1" VerticalAlignment="Center">
                             <TextBlock Text="Search files, apps, or content:keyword…"
-                                       FontSize="14" Foreground="#64748B"
+                                       FontSize="14" Foreground="#94A3B8"
                                        IsHitTestVisible="False" VerticalAlignment="Center"
                                        Visibility="{Binding Text.IsEmpty, ElementName=SearchTextBox, Converter={StaticResource BoolToVis}}" />
                             <TextBox x:Name="SearchTextBox"
@@ -376,6 +388,9 @@
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
                                                 <Setter TargetName="Pill" Property="BorderBrush" Value="#38BDF8" />
+                                            </Trigger>
+                                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                                <Setter TargetName="Pill" Property="BorderBrush" Value="#7DD3FC" />
                                             </Trigger>
                                             <Trigger Property="IsChecked" Value="True">
                                                 <Setter TargetName="Pill" Property="Background" Value="#162E4D" />
@@ -577,11 +592,13 @@
                                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,18,0" />
                                 <Button Content="&#xE711;" Style="{StaticResource SubtleIconButtonStyle}"
                                         FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" FontSize="9"
-                                        HorizontalAlignment="Right" Command="{Binding ClearScopeCommand}" ToolTip="Clear folder scope" />
+                                        HorizontalAlignment="Right" Command="{Binding ClearScopeCommand}"
+                                        AutomationProperties.Name="Clear folder scope" ToolTip="Clear folder scope" />
                             </Grid>
                         </Border>
                         <ListBox x:Name="QuickPaneListBox" Grid.Row="2" ItemsSource="{Binding QuickPaneView}"
                                  Background="Transparent" BorderThickness="0"
+                                 VirtualizingPanel.IsVirtualizingWhenGrouping="True"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                  MouseDoubleClick="OnQuickPaneDoubleClick"
                                  PreviewMouseLeftButtonUp="OnQuickPaneItemClick">
@@ -612,7 +629,7 @@
                                         <Button Grid.Column="2" Content="&#xE711;" Style="{StaticResource SubtleIconButtonStyle}"
                                                 FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" FontSize="9"
                                                 Command="{Binding DataContext.UnpinFromQuickPaneCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                CommandParameter="{Binding}" ToolTip="Unpin" />
+                                                CommandParameter="{Binding}" AutomationProperties.Name="Unpin item" ToolTip="Unpin" />
                                     </Grid>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
@@ -662,6 +679,7 @@
                     <Grid Grid.Row="1">
                     <ListBox x:Name="ResultsListView"
                              AutomationProperties.Name="Search results list"
+                             VirtualizingPanel.VirtualizationMode="Recycling"
                              ItemsSource="{Binding Results}"
                              SelectedItem="{Binding SelectedResult, Mode=TwoWay}"
                              ItemContainerStyle="{StaticResource SearchResultItemContainerStyle}"
@@ -940,8 +958,9 @@
                                                 AutomationProperties.Name="Toggle Stash 2 items" Command="{Binding ToggleStash2Command}"
                                                 Padding="7,2" FontSize="10" Margin="0,0,4,0" />
                                         <Button Content="&#xE711;" Style="{StaticResource SubtleIconButtonStyle}"
-                                                Width="20" Height="20" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" FontSize="9"
-                                                Command="{Binding CloseSecondStashCommand}" ToolTip="Hide Stash 2" />
+                                                Width="24" Height="24" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" FontSize="9"
+                                                Command="{Binding CloseSecondStashCommand}"
+                                                AutomationProperties.Name="Hide Stash 2" ToolTip="Hide Stash 2" />
                                     </StackPanel>
                                 </Grid>
                                 <ScrollViewer MaxHeight="88" VerticalScrollBarVisibility="Auto" Margin="0,4,0,0"
@@ -1243,6 +1262,7 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0" Text="{Binding StatusText}" FontSize="10" Foreground="{DynamicResource SearchResultDate}"
                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                           AutomationProperties.LiveSetting="Polite"
                            ToolTip="{Binding SearchRootsSummaryText}" />
                 <Border x:Name="QuarantineAlertBanner" Grid.Column="1" Visibility="Collapsed"
                         Background="#2B161D" BorderBrush="#EF4444" BorderThickness="1" CornerRadius="10"

@@ -9,7 +9,7 @@ public sealed record FileSystemSearchEngineOptions
     public bool EnableWatchers { get; init; } = true;
     public bool EnableIndexSnapshot { get; init; } = true;
     public bool RescanOnSnapshotLoad { get; init; }
-    public bool EnableStartupCheckpoints { get; init; }
+    public bool EnableStartupCheckpoints { get; init; } = true;
     public bool EnableOfflineCatchUp { get; init; } = true;
     public string? SnapshotPath { get; init; }
     public string? IndexDirectory { get; init; }

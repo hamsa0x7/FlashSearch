@@ -856,23 +856,31 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             : "Windows sharing is unavailable for this item. Try its native context menu.";
     }
 
+    private int _localSendInProgress;
+
     private async void OnLocalSendShareClick(object sender, RoutedEventArgs e)
     {
-        var files = ViewModel.StashedItems.Select(s => s.FullPath).Where(File.Exists).ToArray();
-        if (files.Length == 0)
+        if (System.Threading.Interlocked.CompareExchange(ref _localSendInProgress, 1, 0) != 0)
         {
-            files = ResolveCurrentActionFiles().Where(File.Exists).ToArray();
-        }
-
-        if (files.Length == 0)
-        {
-            ViewModel.StatusText = "Select or stash at least one local file to send via LocalSend.";
+            ViewModel.StatusText = "A LocalSend transfer is already in progress.";
             return;
         }
 
-        ViewModel.StatusText = "Scanning LAN for LocalSend devices...";
         try
         {
+            var files = ViewModel.StashedItems.Select(s => s.FullPath).Where(File.Exists).ToArray();
+            if (files.Length == 0)
+            {
+                files = ResolveCurrentActionFiles().Where(File.Exists).ToArray();
+            }
+
+            if (files.Length == 0)
+            {
+                ViewModel.StatusText = "Select or stash at least one local file to send via LocalSend.";
+                return;
+            }
+
+            ViewModel.StatusText = "Scanning LAN for LocalSend devices...";
             using var localSend = new LocalSendShareService();
             var peers = await localSend.DiscoverPeersAsync(TimeSpan.FromSeconds(2));
             if (peers.Count == 0)
@@ -881,7 +889,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 return;
             }
 
-            var target = peers[0];
+            LocalSendPeer? target = SelectLocalSendPeer(peers, files.Length);
+            if (target is null)
+            {
+                ViewModel.StatusText = "LocalSend transfer canceled.";
+                return;
+            }
+
             ViewModel.StatusText = $"Sending {files.Length} file(s) to {target.Alias} ({target.Address})...";
             bool sent = await localSend.SendFilesAsync(target, files);
             ViewModel.StatusText = sent
@@ -892,6 +906,35 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             ViewModel.StatusText = $"LocalSend error: {ex.Message}";
         }
+        finally
+        {
+            System.Threading.Interlocked.Exchange(ref _localSendInProgress, 0);
+        }
+    }
+
+    private LocalSendPeer? SelectLocalSendPeer(IReadOnlyList<LocalSendPeer> peers, int fileCount)
+    {
+        foreach (var peer in peers)
+        {
+            var result = MessageBox.Show(
+                this,
+                $"Send {fileCount} file(s) to {peer.Alias} ({peer.DeviceModel} at {peer.Address}:{peer.Port}) via LocalSend?",
+                "Confirm LocalSend Recipient",
+                MessageBoxButton.YesNoCancel,
+                MessageBoxImage.Question);
+
+            if (result == MessageBoxResult.Yes)
+            {
+                return peer;
+            }
+
+            if (result == MessageBoxResult.Cancel)
+            {
+                return null;
+            }
+        }
+
+        return null;
     }
 
     private void OnMiniWidgetOptionsClick(object sender, RoutedEventArgs e)

@@ -80,6 +80,7 @@ public unsafe sealed class SearchArena : IDisposable
     {
         lock (_lock)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             EnsureCapacity();
 
             int utf8ByteCount = Encoding.UTF8.GetByteCount(name);
@@ -206,6 +207,25 @@ public unsafe sealed class SearchArena : IDisposable
     /// <summary>
     /// Attaches a crash-safe Write-Ahead Log for incremental updates between full snapshots.
     /// </summary>
+    public bool HasWriteAheadLog => _wal is not null;
+
+    public bool TryGetRecordSizeBytes(uint recordId, out long sizeBytes)
+    {
+        lock (_lock)
+        {
+            if (_disposed || recordId >= (uint)_recordCount || _records[recordId].IsRemoved)
+            {
+                sizeBytes = 0;
+                return false;
+            }
+
+            var rec = _records[recordId];
+            bool isLarge = (rec.Flags & SearchRecord.FlagLargeSize) != 0;
+            sizeBytes = isLarge ? (long)rec.SizeCompact * 1024L : rec.SizeCompact;
+            return true;
+        }
+    }
+
     public void AttachWriteAheadLog(string snapshotPath)
     {
         if (string.IsNullOrWhiteSpace(snapshotPath)) return;
@@ -369,7 +389,8 @@ public unsafe sealed class SearchArena : IDisposable
                 scored.Add((id, record, score));
             }
 
-            if (scored.Count > 0)
+            bool isShortSingleTerm = terms.Length == 1 && terms[0].Length < 3;
+            if (scored.Count > 0 && !isShortSingleTerm)
             {
                 scored.Sort(static (a, b) => b.Score.CompareTo(a.Score));
 
@@ -383,9 +404,9 @@ public unsafe sealed class SearchArena : IDisposable
                 return ranked;
             }
 
-            // Fallback to block-filter scan only if candidate index found nothing
-            // (e.g., single-character symbol not indexed as a token).
-            if (terms.Length == 1 && terms[0].Length < 3)
+            // For short (< 3 char) single-term queries, scan all blocks so substring
+            // matches remain eligible alongside prefix matches.
+            if (isShortSingleTerm)
             {
                 return QueryBlockScanFallbackLocked(
                     terms,
@@ -765,6 +786,18 @@ public unsafe sealed class SearchArena : IDisposable
                 long expectedLength = 16L + recordBytesLen + nameHeapOffset + (long)filterWords * sizeof(ulong);
                 if (fileInfo.Length != expectedLength) return false;
 
+                byte* src = basePtr + 16;
+                var srcRecords = (SearchRecord*)src;
+                for (int i = 0; i < recordCount; i++)
+                {
+                    var record = srcRecords[i];
+                    if ((long)record.NameOffset + record.NameLen > nameHeapOffset ||
+                        (record.ParentId != SearchRecord.RootParentId && record.ParentId >= (uint)i))
+                    {
+                        return false;
+                    }
+                }
+
                 lock (_lock)
                 {
                     if (_disposed) return false;
@@ -783,7 +816,6 @@ public unsafe sealed class SearchArena : IDisposable
                         _nameHeapCapacity = newHeapCapacity;
                     }
 
-                    byte* src = basePtr + 16;
                     Buffer.MemoryCopy(src, _records, (long)_recordCapacity * sizeof(SearchRecord), recordBytesLen);
                     src += recordBytesLen;
 
@@ -805,12 +837,6 @@ public unsafe sealed class SearchArena : IDisposable
                     for (int i = 0; i < recordCount; i++)
                     {
                         var record = _records[i];
-                        if ((long)record.NameOffset + record.NameLen > nameHeapOffset ||
-                            (record.ParentId != SearchRecord.RootParentId && record.ParentId >= (uint)i))
-                        {
-                            Clear();
-                            return false;
-                        }
                         if (record.IsRemoved)
                         {
                             _removedCount++;
@@ -883,7 +909,7 @@ public unsafe sealed class SearchArena : IDisposable
                 _recordCapacity = fresh._recordCapacity;
                 _nameHeapOffset = fresh._nameHeapOffset;
                 _nameHeapCapacity = fresh._nameHeapCapacity;
-                _layeredIndex = fresh._layeredIndex;
+                _layeredIndex = null;
 
                 fresh._records = oldRecords;
                 fresh._nameHeap = oldHeap;

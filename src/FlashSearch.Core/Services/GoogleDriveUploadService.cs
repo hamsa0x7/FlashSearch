@@ -36,11 +36,15 @@ public sealed class GoogleDriveUploadService
         await using (var secretsStream = new FileStream(clientSecretsPath, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
             using var document = await JsonDocument.ParseAsync(secretsStream, cancellationToken: cancellationToken).ConfigureAwait(false);
-            var validDesktopConfig = document.RootElement.TryGetProperty("installed", out var installed) &&
+            var validDesktopConfig = document.RootElement.ValueKind == JsonValueKind.Object &&
+                                    document.RootElement.TryGetProperty("installed", out var installed) &&
+                                    installed.ValueKind == JsonValueKind.Object &&
                                     !document.RootElement.TryGetProperty("web", out _) &&
                                     installed.TryGetProperty("client_id", out var clientId) &&
+                                    clientId.ValueKind == JsonValueKind.String &&
                                     !string.IsNullOrWhiteSpace(clientId.GetString()) &&
                                     installed.TryGetProperty("client_secret", out var clientSecret) &&
+                                    clientSecret.ValueKind == JsonValueKind.String &&
                                     !string.IsNullOrWhiteSpace(clientSecret.GetString());
             if (!validDesktopConfig)
             {
@@ -57,7 +61,7 @@ public sealed class GoogleDriveUploadService
             throw new InvalidDataException("Select a Google OAuth client JSON file for a Desktop app.");
         }
 
-        var tokenStore = new CredentialManagerTokenStore();
+        var tokenStore = new CredentialManagerTokenStore(clientSecrets.Secrets.ClientId);
         var credential = await GoogleWebAuthorizationBroker.AuthorizeAsync(
             clientSecrets.Secrets,
             Scopes,
@@ -170,8 +174,9 @@ public sealed class GoogleDriveUploadService
         return createdId;
     }
 
-    private sealed class CredentialManagerTokenStore : IDataStore
+    private sealed class CredentialManagerTokenStore(string clientId) : IDataStore
     {
+        private readonly string _clientId = clientId;
         private const uint GenericCredential = 1;
         private const uint LocalMachinePersistence = 2;
         private const int ErrorNotFound = 1168;
@@ -284,10 +289,10 @@ public sealed class GoogleDriveUploadService
             return Task.CompletedTask;
         }
 
-        private static string GetTarget<T>(string key)
+        private string GetTarget<T>(string key)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(key);
-            var keyBytes = Encoding.UTF8.GetBytes($"{typeof(T).AssemblyQualifiedName}:{key}");
+            var keyBytes = Encoding.UTF8.GetBytes($"{_clientId}:{typeof(T).AssemblyQualifiedName}:{key}");
             try
             {
                 return TargetPrefix + Convert.ToHexString(SHA256.HashData(keyBytes));

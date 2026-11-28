@@ -55,6 +55,7 @@ public sealed class ArenaWriteAheadLog : IDisposable
             BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(4 + payloadLen, 4), crc);
 
             _stream.Write(buf, 0, buf.Length);
+            // Flushes to the OS page cache (not fsync) for low-latency indexing.
             _stream.Flush(flushToDisk: false);
         }
     }
@@ -184,15 +185,75 @@ public sealed class ArenaWriteAheadLog : IDisposable
         }
 
         bool isNew = !File.Exists(_walPath) || new FileInfo(_walPath).Length == 0;
-        _stream = new FileStream(_walPath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read, 4096);
-        _stream.Seek(0, SeekOrigin.End);
+        _stream = new FileStream(_walPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, 4096);
         if (isNew)
         {
+            _stream.Seek(0, SeekOrigin.End);
             Span<byte> magic = stackalloc byte[4];
             BinaryPrimitives.WriteUInt32LittleEndian(magic, WalMagic);
             _stream.Write(magic);
             _stream.Flush(flushToDisk: false);
         }
+        else
+        {
+            RepairTailLocked(_stream);
+        }
+    }
+
+    private static void RepairTailLocked(FileStream fs)
+    {
+        fs.Seek(0, SeekOrigin.Begin);
+        if (fs.Length < 4)
+        {
+            fs.SetLength(0);
+            Span<byte> magic = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32LittleEndian(magic, WalMagic);
+            fs.Write(magic);
+            fs.Flush(flushToDisk: false);
+            return;
+        }
+
+        Span<byte> header = stackalloc byte[4];
+        fs.ReadExactly(header);
+        if (BinaryPrimitives.ReadUInt32LittleEndian(header) != WalMagic)
+        {
+            fs.SetLength(0);
+            fs.Seek(0, SeekOrigin.Begin);
+            BinaryPrimitives.WriteUInt32LittleEndian(header, WalMagic);
+            fs.Write(header);
+            fs.Flush(flushToDisk: false);
+            return;
+        }
+
+        long validEnd = 4;
+        Span<byte> lenBuf = stackalloc byte[4];
+        while (fs.Position + 4 <= fs.Length)
+        {
+            int read = fs.Read(lenBuf);
+            if (read < 4) break;
+
+            int payloadLen = BinaryPrimitives.ReadInt32LittleEndian(lenBuf);
+            if (payloadLen <= 0 || payloadLen > 65536 || fs.Position + payloadLen + 4 > fs.Length)
+            {
+                break;
+            }
+
+            byte[] frame = new byte[payloadLen + 4];
+            fs.ReadExactly(frame);
+            uint expectedCrc = BinaryPrimitives.ReadUInt32LittleEndian(frame.AsSpan(payloadLen, 4));
+            if (ComputeChecksum(frame.AsSpan(0, payloadLen)) != expectedCrc)
+            {
+                break;
+            }
+
+            validEnd = fs.Position;
+        }
+
+        if (validEnd != fs.Length)
+        {
+            fs.SetLength(validEnd);
+        }
+        fs.Seek(validEnd, SeekOrigin.Begin);
     }
 
     private static uint ComputeChecksum(ReadOnlySpan<byte> data)
