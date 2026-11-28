@@ -62,9 +62,10 @@ public static class DuplicateFinderService
                 }
                 bucket.Add(fullPath);
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            catch (ArgumentException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                System.Diagnostics.Trace.TraceInformation($"Duplicate scan skipped '{path}': {ex.Message}");
+            }
         }
 
         var groups = new List<DuplicateGroup>();

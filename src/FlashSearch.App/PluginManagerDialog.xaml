@@ -68,7 +68,7 @@
 
                 <!-- Empty State -->
                 <StackPanel x:Name="EmptyStatePanel" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Collapsed">
-                    <TextBlock Text="🧩" FontSize="36" HorizontalAlignment="Center" Margin="0,0,0,10" Focusable="False" IsHitTestVisible="False" AutomationProperties.Name="" />
+                    <TextBlock Text="&#xEA86;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" FontSize="32" Foreground="#64748B" HorizontalAlignment="Center" Margin="0,0,0,10" Focusable="False" IsHitTestVisible="False" AutomationProperties.Name="" />
                     <TextBlock Text="No Wasm plugins discovered" FontSize="15" FontWeight="SemiBold" Foreground="#FFFFFF" HorizontalAlignment="Center" />
                     <TextBlock Text="Place versioned Wasm plugin bundles in your local plugin directory." 
                                FontSize="12" Foreground="#94A3B8" HorizontalAlignment="Center" Margin="0,6,0,16" />

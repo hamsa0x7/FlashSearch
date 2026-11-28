@@ -614,7 +614,10 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                             normalized = NormalizeIndexPath(normalized);
                         }
                     }
-                    catch (ArgumentException) { }
+                    catch (ArgumentException ex)
+                    {
+                        System.Diagnostics.Trace.TraceInformation($"Skipped normalizing exclusion '{raw}': {ex.Message}");
+                    }
 
                     if (!_excludedPaths.Contains(normalized, StringComparer.OrdinalIgnoreCase))
                     {
@@ -2243,14 +2246,16 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                             changed = true;
                         }
                     }
-                    catch (IOException) { }
-                    catch (UnauthorizedAccessException) { }
-                    catch (System.Security.SecurityException) { }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+                    {
+                        System.Diagnostics.Trace.TraceInformation($"Skipped entry during directory crawl: {ex.Message}");
+                    }
                 }
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            catch (System.Security.SecurityException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                System.Diagnostics.Trace.TraceInformation($"Skipped directory during crawl: {ex.Message}");
+            }
         }
 
         if (pendingBatch.Count > 0)
@@ -3160,14 +3165,20 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
         {
             _ = Task.Run(() =>
             {
-                _indexLock.Wait();
-                try
+                if (_indexLock.Wait(TimeSpan.FromSeconds(2)))
                 {
-                    DisposeVolumesLocked();
+                    try
+                    {
+                        DisposeVolumesLocked();
+                    }
+                    finally
+                    {
+                        _indexLock.Release();
+                    }
                 }
-                finally
+                else
                 {
-                    _indexLock.Release();
+                    System.Diagnostics.Trace.TraceWarning("Timed out waiting for index lock during Dispose.");
                 }
             });
         }

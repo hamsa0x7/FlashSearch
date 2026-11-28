@@ -120,8 +120,10 @@ public sealed record ParsedQueryFilters(
                         lastModified = Directory.GetLastWriteTimeUtc(item.FullPath);
                     }
                 }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    System.Diagnostics.Trace.TraceInformation($"Modified filter skipped '{item.FullPath}': {ex.Message}");
+                }
             }
 
             if (lastModified == DateTime.MinValue || lastModified.ToUniversalTime() < ModifiedAfterUtc.Value)

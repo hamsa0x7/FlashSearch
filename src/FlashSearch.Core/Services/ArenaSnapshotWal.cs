@@ -169,7 +169,14 @@ public sealed class ArenaWriteAheadLog : IDisposable
             _stream = null;
             if (File.Exists(_walPath))
             {
-                try { File.Delete(_walPath); } catch (IOException) { }
+                try
+                {
+                    File.Delete(_walPath);
+                }
+                catch (IOException ex)
+                {
+                    System.Diagnostics.Trace.TraceWarning($"WAL reset failed to delete '{_walPath}': {ex.Message}");
+                }
             }
         }
     }

@@ -730,7 +730,10 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
                         formattedSize = SearchResultItem.FormatFileSize(info.Length);
                     }
                 }
-                catch (IOException) { }
+                catch (IOException ex)
+                {
+                    App.WriteDebugLog("Stash", $"Unable to read size for '{fullPath}': {ex.Message}");
+                }
             }
 
             target.Add(new StashedItem
@@ -1126,9 +1129,7 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
             IReadOnlyList<SearchResultItem> aiItems = Array.Empty<SearchResultItem>();
             if (IsAiFeaturesEnabled && !string.IsNullOrWhiteSpace(queryText) && queryText.Trim().Length >= 2)
             {
-                var imageQuery = new SearchQuery(string.Empty, FileCategory.Images);
-                var imageCandidates = await Task.Run(() => _searchEngine.SearchAsync(imageQuery, token), token);
-                var candidatePaths = imageCandidates.Select(c => c.FullPath).ToArray();
+                var candidatePaths = await GetCachedImageCandidatePathsAsync(token);
                 aiItems = await _pluginRegistry.QueryAiPluginsAsync(query, candidatePaths, aiEnabled: true, token);
             }
 
@@ -1283,6 +1284,24 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
         registry.Register(new OcrImageSearchPlugin(new WindowsMediaOcrExtractor()));
         registry.Register(new DocumentSummaryPlugin());
         return registry;
+    }
+
+    private string[] _cachedImagePaths = Array.Empty<string>();
+    private DateTime _imageCacheExpiresUtc = DateTime.MinValue;
+
+    private async Task<string[]> GetCachedImageCandidatePathsAsync(CancellationToken token)
+    {
+        if (DateTime.UtcNow < _imageCacheExpiresUtc && _cachedImagePaths.Length > 0)
+        {
+            return _cachedImagePaths;
+        }
+
+        var imageQuery = new SearchQuery(string.Empty, FileCategory.Images, MaxResults: 24);
+        var imageCandidates = await Task.Run(() => _searchEngine.SearchAsync(imageQuery, token), token);
+        var paths = imageCandidates.Select(c => c.FullPath).ToArray();
+        _cachedImagePaths = paths;
+        _imageCacheExpiresUtc = DateTime.UtcNow.AddSeconds(5);
+        return paths;
     }
 
     private void OnPropertyChanged(string propName)

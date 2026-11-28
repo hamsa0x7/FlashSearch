@@ -60,7 +60,20 @@ public partial class MainWindow : Window
         {
             foreach (var proc in Process.GetProcessesByName("FlashSearch"))
             {
-                try { proc.Kill(entireProcessTree: true); proc.WaitForExit(3000); } catch { }
+                try
+                {
+                    string? procPath = proc.MainModule?.FileName;
+                    if (string.IsNullOrEmpty(procPath) ||
+                        procPath.StartsWith(installDir, StringComparison.OrdinalIgnoreCase))
+                    {
+                        proc.Kill(entireProcessTree: true);
+                        proc.WaitForExit(3000);
+                    }
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    System.Diagnostics.Trace.TraceWarning($"Unable to terminate FlashSearch process {proc.Id}: {ex.Message}");
+                }
             }
 
             var createStartMenu = StartMenuCheckBox.IsChecked == true;

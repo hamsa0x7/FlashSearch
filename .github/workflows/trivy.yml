@@ -27,7 +27,7 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Generate NuGet lock files for dependency scanning
-        run: dotnet restore --use-lock-file src/FlashSearch.App/FlashSearch.App.csproj
+        run: dotnet restore --use-lock-file -p:EnableWindowsTargeting=true src/FlashSearch.App/FlashSearch.App.csproj
 
       - name: Run Trivy vulnerability & misconfiguration scanner
         uses: aquasecurity/trivy-action@v0.36.0

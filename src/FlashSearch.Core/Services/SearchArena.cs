@@ -490,7 +490,7 @@ public unsafe sealed class SearchArena : IDisposable
         CancellationToken cancellationToken)
     {
         string normalizedQuery = string.Join(' ', terms);
-        var scored = new List<(uint Id, SearchRecord Record, int Score)>(Math.Min(maxResults * 2, 256));
+        var topQueue = new PriorityQueue<(uint Id, SearchRecord Record, int Score), int>(Math.Min(maxResults, 256));
         var queryTerms = Array.ConvertAll(terms, term => Encoding.UTF8.GetBytes(term));
         var filterBits = new HashSet<int>();
         foreach (var term in queryTerms.OrderByDescending(term => term.Length))
@@ -544,16 +544,26 @@ public unsafe sealed class SearchArena : IDisposable
                     pathDepth: 0,
                     launchCount: 0,
                     isDirectory: record.IsDirectory);
-                scored.Add(((uint)i, record, score));
+                if (topQueue.Count < maxResults)
+                {
+                    topQueue.Enqueue(((uint)i, record, score), score);
+                }
+                else if (topQueue.TryPeek(out _, out int minScore) && score > minScore)
+                {
+                    topQueue.DequeueEnqueue(((uint)i, record, score), score);
+                }
             }
         }
 
-        scored.Sort(static (a, b) => b.Score.CompareTo(a.Score));
-        int take = Math.Min(maxResults, scored.Count);
-        var results = new List<SearchResultItem>(take);
-        for (int i = 0; i < take; i++)
+        var scored = new List<(uint Id, SearchRecord Record, int Score)>(topQueue.Count);
+        while (topQueue.TryDequeue(out var entry, out _))
         {
-            var entry = scored[i];
+            scored.Add(entry);
+        }
+        scored.Sort(static (a, b) => b.Score.CompareTo(a.Score));
+        var results = new List<SearchResultItem>(scored.Count);
+        foreach (var entry in scored)
+        {
             results.Add(MaterializeItem(entry.Id, entry.Record));
         }
         return results;
