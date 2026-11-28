@@ -30,6 +30,18 @@ public sealed class LayeredSearchIndex : ISearchCandidateIndex
         _deferredPrefixBuilder = builder;
     }
 
+    public bool TryLoadPrefixFstMmap(string filePath)
+    {
+        if (!PrefixFst.TryLoadMmap(filePath))
+        {
+            return false;
+        }
+
+        _prefixFstBuilt = true;
+        _deferredPrefixBuilder = null;
+        return true;
+    }
+
     private void EnsurePrefixFst()
     {
         if (_prefixFstBuilt) return;

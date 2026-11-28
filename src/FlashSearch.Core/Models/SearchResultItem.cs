@@ -17,11 +17,33 @@ public enum FileCategory
 
 public class SearchResultItem
 {
+    private string _fullPath = string.Empty;
+    private Func<string>? _fullPathResolver;
     private string? _directoryPath;
     private string? _formattedSize;
 
     public string Name { get; set; } = string.Empty;
-    public string FullPath { get; set; } = string.Empty;
+    public string FullPath
+    {
+        get
+        {
+            if (_fullPath.Length == 0 && _fullPathResolver is { } resolver)
+            {
+                _fullPath = resolver();
+                _fullPathResolver = null;
+            }
+            return _fullPath;
+        }
+        set
+        {
+            _fullPath = value ?? string.Empty;
+            _fullPathResolver = null;
+        }
+    }
+    internal Func<string>? FullPathResolver
+    {
+        init => _fullPathResolver = value;
+    }
     public string DirectoryPath
     {
         get => _directoryPath ??= IsDirectory

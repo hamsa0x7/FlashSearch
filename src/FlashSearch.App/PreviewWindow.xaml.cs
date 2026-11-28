@@ -5,6 +5,7 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media.Imaging;
+using FlashSearch.Core.Models;
 using FlashSearch.Core.Services;
 
 namespace FlashSearch.App;
@@ -37,6 +38,13 @@ public partial class PreviewWindow : Window
             }
 
             var extension = System.IO.Path.GetExtension(_path);
+            if (IsArchiveExtension(extension))
+            {
+                PreviewText.Text = await Task.Run(() => BuildArchivePeek(_path));
+                PreviewStatus.Text = "Archive peek · source handle closed";
+                return;
+            }
+
             var image = IsImageExtension(extension);
             var textFile = IsTextExtension(extension);
             var limit = image ? ImagePreviewLimit : textFile ? TextPreviewLimit : HexPreviewLimit;
@@ -167,6 +175,43 @@ public partial class PreviewWindow : Window
         {
             Clipboard.SetText(PreviewText.Text);
             PreviewStatus.Text = "Copied OCR text to clipboard.";
+        }
+    }
+
+    private static bool IsArchiveExtension(string extension) => extension.ToLowerInvariant() is
+        ".zip" or ".7z" or ".rar" or ".tar" or ".gz" or ".tgz" or ".xz" or ".bz2";
+
+    private static string BuildArchivePeek(string path)
+    {
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var archive = SharpCompress.Archives.ArchiveFactory.Open(stream);
+            var sb = new StringBuilder();
+            int count = 0;
+            long totalSize = 0;
+            foreach (var entry in archive.Entries)
+            {
+                if (entry.IsDirectory) continue;
+                totalSize += entry.Size;
+                if (count < 500)
+                {
+                    sb.AppendLine($"{entry.Key}  ({SearchResultItem.FormatFileSize(entry.Size)})");
+                }
+                count++;
+            }
+
+            string header = $"Archive entries: {count:N0} · Uncompressed: {SearchResultItem.FormatFileSize(totalSize)}\n" +
+                            new string('─', 56) + "\n";
+            if (count > 500)
+            {
+                sb.AppendLine($"\n… and {count - 500:N0} more entries.");
+            }
+            return count == 0 ? "Archive is empty." : header + sb;
+        }
+        catch (Exception ex)
+        {
+            return $"Unable to inspect archive.\n\n{ex.Message}";
         }
     }
 

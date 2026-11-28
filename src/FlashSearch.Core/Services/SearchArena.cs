@@ -291,6 +291,13 @@ public unsafe sealed class SearchArena : IDisposable
             }
         }
 
+        if (!string.IsNullOrWhiteSpace(_savedSnapshotPath) &&
+            index.TryLoadPrefixFstMmap(_savedSnapshotPath + ".fst"))
+        {
+            _layeredIndex = index;
+            return index;
+        }
+
         index.SetDeferredPrefixBuilder(() =>
         {
             for (int i = 0; i < _recordCount; i++)
@@ -659,7 +666,6 @@ public unsafe sealed class SearchArena : IDisposable
     {
         var nameSpan = new ReadOnlySpan<byte>(_nameHeap + record.NameOffset, record.NameLen);
         string name = Encoding.UTF8.GetString(nameSpan);
-        string fullPath = GetFullPath(recordIndex);
         string ext = record.IsDirectory ? string.Empty : Path.GetExtension(name);
 
         string badgeBrush;
@@ -704,7 +710,7 @@ public unsafe sealed class SearchArena : IDisposable
         return new SearchResultItem
         {
             Name = name,
-            FullPath = fullPath,
+            FullPathResolver = () => GetFullPath(recordIndex),
             Extension = ext,
             SizeBytes = record.GetSizeBytes(),
             IsDirectory = record.IsDirectory,
@@ -737,6 +743,7 @@ public unsafe sealed class SearchArena : IDisposable
             _nameFilters = [];
             _savedSnapshotPath = null;
             _nameHeapOffset = 0;
+            _layeredIndex?.PrefixFst.Dispose();
             _layeredIndex?.Clear();
             _layeredIndex = null;
         }
@@ -766,7 +773,13 @@ public unsafe sealed class SearchArena : IDisposable
                 if (_disposed || _recordCount == 0) return false;
 
                 if (string.Equals(_savedSnapshotPath, filePath, StringComparison.OrdinalIgnoreCase) && File.Exists(filePath))
+                {
+                    if (_layeredIndex is not null && _layeredIndex.PrefixFst.UniqueKeyCount > 0 && !File.Exists(filePath + ".fst"))
+                    {
+                        _layeredIndex.PrefixFst.SaveMmap(filePath + ".fst");
+                    }
                     return true;
+                }
 
                 using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
                 using (var writer = new BinaryWriter(fs, Encoding.UTF8, leaveOpen: true))
@@ -792,6 +805,10 @@ public unsafe sealed class SearchArena : IDisposable
                 File.Move(tempPath, filePath, overwrite: true);
                 _savedSnapshotPath = filePath;
                 _wal?.Reset();
+                if (_layeredIndex is not null && _layeredIndex.PrefixFst.UniqueKeyCount > 0)
+                {
+                    _layeredIndex.PrefixFst.SaveMmap(filePath + ".fst");
+                }
             }
             return true;
         }
@@ -1159,6 +1176,7 @@ public unsafe sealed class SearchArena : IDisposable
                 _disposed = true;
                 _wal?.Dispose();
                 _wal = null;
+                _layeredIndex?.PrefixFst.Dispose();
                 _layeredIndex = null;
                 if (_records != null)
                 {

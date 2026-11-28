@@ -50,7 +50,10 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
     private readonly HashSet<string> _removedDefaultRoots = new(StringComparer.OrdinalIgnoreCase);
     private readonly WindowsSearchIndexProvider _windowsSearchProvider = new();
     private readonly NtfsMftIndexProvider _mftIndexProvider = new();
+    private readonly Dictionary<string, NtfsMftIndexProvider.LiveUsnVolumeSession> _liveUsnSessions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FileSystemWatcher> _watchers = new(StringComparer.OrdinalIgnoreCase);
+    private Task? _liveUsnPollingTask;
+    private int _liveUsnPollingStarted;
     private readonly Dictionary<string, string> _monitoringErrors = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _changeSync = new();
     private readonly Dictionary<string, Dictionary<string, PendingChange>> _pendingChanges = new(StringComparer.OrdinalIgnoreCase);
@@ -289,6 +292,7 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                         {
                             _ = CatchUpAfterSnapshotAsync(activeRoots, _shutdown.Token);
                         }
+                        StartLiveUsnWatcherIfEnabled(activeRoots);
                         return;
                     }
 
@@ -436,6 +440,7 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                         _ = CatchUpAfterSnapshotAsync(warmRoots, _shutdown.Token);
                     }
                 }
+                StartLiveUsnWatcherIfEnabled(activeRoots);
                 IndexChanged?.Invoke();
                 var errors = totalSkippedEntries + (_settingsLoadError is null ? 0 : 1);
                 string[] monitoringErrors;
@@ -1068,14 +1073,22 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
             }
         }
 
-        if (_launchCounts.Count > 0 && results.Count > 1)
+        if (_launchCounts.Count > 0 && results.Count > 1 && parsed.SortMode == QuerySortMode.Relevance)
         {
             results = results
                 .OrderByDescending(item => GetLaunchCount(item.FullPath))
                 .ToList();
         }
 
-        return await ResolveFinalResultsAsync(results, cancellationToken).ConfigureAwait(false);
+        var finalResults = await ResolveFinalResultsAsync(results, cancellationToken).ConfigureAwait(false);
+        return parsed.SortMode switch
+        {
+            QuerySortMode.Name => finalResults.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToArray(),
+            QuerySortMode.Size => finalResults.OrderByDescending(r => r.SizeBytes).ToArray(),
+            QuerySortMode.DateModified => finalResults.OrderByDescending(r => r.LastModified).ToArray(),
+            QuerySortMode.Path => finalResults.OrderBy(r => r.FullPath, StringComparer.OrdinalIgnoreCase).ToArray(),
+            _ => finalResults
+        };
     }
 
     private async Task<IReadOnlyList<SearchResultItem>> SearchWindowsResultsAsync(
@@ -1514,10 +1527,16 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
 
     private static bool IsIgnoredWatcherPath(string root, string path)
     {
+        if (IsHighChurnPath(path, root)) return true;
         var relative = path.AsSpan(Math.Min(Path.TrimEndingDirectorySeparator(root).Length, path.Length));
-        return IsHighChurnPath(path, root) ||
-               relative.Contains(@"\.benchmarks\", StringComparison.OrdinalIgnoreCase) ||
-               relative.EndsWith(@"\.benchmarks", StringComparison.OrdinalIgnoreCase);
+        foreach (var segment in relative.ToString().Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (segment.StartsWith('$') || BuiltinSkippedDirectories.Contains(segment))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void QueueChange(PendingChange change)
@@ -1551,11 +1570,22 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
             }
             else if (!rootChanges.ContainsKey(string.Empty))
             {
-                // Refresh both names against the current filesystem. A later
-                // event for either name can replace it without losing a rename.
+                // Coalesce rapid Create/Modify/Delete bursts per path
                 if (change.PreviousPath is { } previous && !IsIgnoredWatcherPath(change.RootPath, previous))
+                {
                     rootChanges[previous] = new PendingChange(change.RootPath, ChangeKind.Upsert, previous);
-                rootChanges[change.Path] = change with { Kind = ChangeKind.Upsert, PreviousPath = null };
+                }
+
+                if (change.Kind == ChangeKind.Delete &&
+                    rootChanges.TryGetValue(change.Path, out var prior) &&
+                    prior.Kind == ChangeKind.Upsert)
+                {
+                    rootChanges[change.Path] = change;
+                }
+                else
+                {
+                    rootChanges[change.Path] = change with { Kind = ChangeKind.Upsert, PreviousPath = null };
+                }
             }
 
             _changeTimer ??= new Timer(OnChangeTimer, null, Timeout.Infinite, Timeout.Infinite);
@@ -2134,6 +2164,137 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Trace.TraceWarning($"Could not save index checkpoint: {exception.Message}");
+        }
+    }
+
+    private void StartLiveUsnWatcherIfEnabled(string[] roots)
+    {
+        if (!IsPerVolumeMode || !_options.EnableWatchers || !_options.UseNtfsMft || _disposed || roots.Length == 0)
+        {
+            return;
+        }
+
+        var savedCursors = LoadUsnCursors();
+        var volumeGroups = roots
+            .GroupBy(root => NtfsMftIndexProvider.GetSupportedVolumeRoot(root), StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Key is not null);
+
+        var anySession = false;
+        foreach (var group in volumeGroups)
+        {
+            var volumeRoot = group.Key!;
+            lock (_sync)
+            {
+                if (_disposed || _liveUsnSessions.ContainsKey(volumeRoot))
+                {
+                    if (!_disposed && _liveUsnSessions.ContainsKey(volumeRoot)) anySession = true;
+                    continue;
+                }
+            }
+
+            savedCursors.TryGetValue(volumeRoot, out var startCursor);
+            var session = _mftIndexProvider.TryOpenLiveUsnSession(volumeRoot, group.ToArray(), startCursor);
+            if (session is null)
+            {
+                continue;
+            }
+
+            lock (_sync)
+            {
+                if (_disposed || _liveUsnSessions.ContainsKey(volumeRoot))
+                {
+                    session.Dispose();
+                    if (!_disposed) anySession = true;
+                    continue;
+                }
+
+                _liveUsnSessions[volumeRoot] = session;
+                anySession = true;
+            }
+        }
+
+        if (anySession && Interlocked.CompareExchange(ref _liveUsnPollingStarted, 1, 0) == 0)
+        {
+            _liveUsnPollingTask = Task.Run(() => PollLiveUsnVolumesAsync(_shutdown.Token));
+        }
+    }
+
+    private async Task PollLiveUsnVolumesAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested && !_disposed)
+            {
+                await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+
+                KeyValuePair<string, NtfsMftIndexProvider.LiveUsnVolumeSession>[] sessions;
+                lock (_sync)
+                {
+                    if (_disposed || _liveUsnSessions.Count == 0)
+                    {
+                        break;
+                    }
+                    sessions = _liveUsnSessions.ToArray();
+                }
+
+                foreach (var (volumeRoot, session) in sessions)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var delta = session.PollDelta(cancellationToken, out var journalReset);
+                    if (journalReset)
+                    {
+                        lock (_sync)
+                        {
+                            if (_liveUsnSessions.Remove(volumeRoot, out var stale))
+                            {
+                                stale.Dispose();
+                            }
+                        }
+                        continue;
+                    }
+
+                    if (delta is null || (delta.PathsToRemove.Count == 0 && delta.PathsToRefresh.Count == 0))
+                    {
+                        continue;
+                    }
+
+                    await _indexLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        if (_disposed)
+                        {
+                            return;
+                        }
+
+                        foreach (var removedPath in delta.PathsToRemove)
+                        {
+                            RemoveIndexedPath(removedPath);
+                        }
+
+                        foreach (var refreshedPath in delta.PathsToRefresh)
+                        {
+                            await RefreshPathAsync(refreshedPath).ConfigureAwait(false);
+                        }
+                    }
+                    finally
+                    {
+                        _indexLock.Release();
+                    }
+
+                    IndexChanged?.Invoke();
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"Live USN polling stopped: {ex.Message}");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _liveUsnPollingStarted, 0);
         }
     }
 
@@ -3226,6 +3387,7 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                 {
                     _ = CatchUpAfterSnapshotAsync(volumeRoots, _shutdown.Token);
                 }
+                StartLiveUsnWatcherIfEnabled(volumeRoots);
                 return;
             }
 
@@ -3325,15 +3487,23 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
         }
 
         FileSystemWatcher[] watchers;
+        NtfsMftIndexProvider.LiveUsnVolumeSession[] liveUsnSessions;
         lock (_sync)
         {
             watchers = _watchers.Values.ToArray();
             _watchers.Clear();
+            liveUsnSessions = _liveUsnSessions.Values.ToArray();
+            _liveUsnSessions.Clear();
         }
 
         foreach (var watcher in watchers)
         {
             watcher.Dispose();
+        }
+
+        foreach (var session in liveUsnSessions)
+        {
+            session.Dispose();
         }
     }
 

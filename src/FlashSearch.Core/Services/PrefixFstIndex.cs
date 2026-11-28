@@ -1,15 +1,24 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.IO.MemoryMappedFiles;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 
 namespace FlashSearch.Core.Services;
 
 /// <summary>
 /// Compact sorted-dictionary + SymSpell symmetric-delete index over unique normalized filenames, stems, and tokens.
-/// Supports O(log N) prefix enumeration (1-2 char queries) and O(1) symmetric-delete typo recovery (1-2 edits).
+/// Supports O(log N) prefix enumeration (1-2 char queries), O(1) symmetric-delete typo recovery (1-2 edits),
+/// and zero-copy MemoryMappedFile persistence (SaveMmap / TryLoadMmap).
 /// </summary>
-public sealed class PrefixFstIndex
+public unsafe sealed class PrefixFstIndex : IDisposable
 {
+    private const uint MmapMagic = 0x54534646; // "FFST"
+    private const int MmapVersion = 1;
+    private const int MmapHeaderBytes = 16;
     private const int SymSpellMaxEditDistance = 2;
     private const int SymSpellPrefixLength = 7;
 
@@ -18,13 +27,24 @@ public sealed class PrefixFstIndex
     private string[]? _sortedKeys;
     private readonly object _lock = new();
 
+    private MemoryMappedFile? _mmapFile;
+    private MemoryMappedViewAccessor? _mmapAccessor;
+    private byte* _mmapPtr;
+    private int _mmapKeyCount;
+    private int _mmapPostingCount;
+    private long _mmapKeyOffsetsByteOffset;
+    private long _mmapPostingOffsetsByteOffset;
+    private long _mmapKeyBytesOffset;
+    private long _mmapPostingsOffset;
+    private bool _disposed;
+
     public int UniqueKeyCount
     {
         get
         {
             lock (_lock)
             {
-                return _entries.Count;
+                return _mmapPtr != null ? _mmapKeyCount : _entries.Count;
             }
         }
     }
@@ -38,6 +58,8 @@ public sealed class PrefixFstIndex
 
         lock (_lock)
         {
+            if (_disposed) return;
+            EnsureMutableFromMmapLocked();
             InsertKey(normalizedName.ToString(), recordId);
 
             int dotIndex = normalizedName.LastIndexOf('.');
@@ -70,9 +92,152 @@ public sealed class PrefixFstIndex
     {
         lock (_lock)
         {
+            ReleaseMmapLocked();
             _entries.Clear();
             _symSpellDeletes.Clear();
             _sortedKeys = null;
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            ReleaseMmapLocked();
+        }
+    }
+
+    public bool SaveMmap(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return false;
+
+        lock (_lock)
+        {
+            if (_disposed) return false;
+            EnsureMutableFromMmapLocked();
+            string[] keys = EnsureSortedKeysLocked();
+            int keyCount = keys.Length;
+
+            using var keyBytesStream = new MemoryStream(Math.Max(1024, keyCount * 12));
+            var keyOffsets = new int[keyCount + 1];
+            var postingOffsets = new int[keyCount + 1];
+            var postings = new List<uint>(keyCount);
+
+            for (int i = 0; i < keyCount; i++)
+            {
+                keyOffsets[i] = (int)keyBytesStream.Length;
+                byte[] utf8 = Encoding.UTF8.GetBytes(keys[i]);
+                keyBytesStream.Write(utf8, 0, utf8.Length);
+
+                postingOffsets[i] = postings.Count;
+                object val = _entries[keys[i]];
+                if (val is uint singleId)
+                {
+                    postings.Add(singleId);
+                }
+                else if (val is List<uint> list)
+                {
+                    postings.AddRange(list);
+                }
+            }
+            keyOffsets[keyCount] = (int)keyBytesStream.Length;
+            postingOffsets[keyCount] = postings.Count;
+
+            string? dir = Path.GetDirectoryName(filePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            string tempPath = filePath + ".tmp";
+            using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var writer = new BinaryWriter(fs))
+            {
+                writer.Write(MmapMagic);
+                writer.Write(MmapVersion);
+                writer.Write(keyCount);
+                writer.Write(postings.Count);
+                writer.Write(MemoryMarshal.AsBytes(keyOffsets.AsSpan()));
+                writer.Write(MemoryMarshal.AsBytes(postingOffsets.AsSpan()));
+                keyBytesStream.Position = 0;
+                keyBytesStream.CopyTo(fs);
+                writer.Write(MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(postings)));
+            }
+            File.Move(tempPath, filePath, overwrite: true);
+            return true;
+        }
+    }
+
+    public bool TryLoadMmap(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return false;
+
+        lock (_lock)
+        {
+            if (_disposed) return false;
+            var fileInfo = new FileInfo(filePath);
+            if (fileInfo.Length < MmapHeaderBytes) return false;
+
+            MemoryMappedFile? mmf = null;
+            MemoryMappedViewAccessor? accessor = null;
+            byte* ptr = null;
+            try
+            {
+                mmf = MemoryMappedFile.CreateFromFile(filePath, FileMode.Open, null, 0, MemoryMappedFileAccess.Read);
+                accessor = mmf.CreateViewAccessor(0, fileInfo.Length, MemoryMappedFileAccess.Read);
+                accessor.SafeMemoryMappedViewHandle.AcquirePointer(ref ptr);
+                if (ptr == null) return false;
+
+                uint magic = Unsafe.ReadUnaligned<uint>(ptr);
+                int version = Unsafe.ReadUnaligned<int>(ptr + 4);
+                int keyCount = Unsafe.ReadUnaligned<int>(ptr + 8);
+                int postingCount = Unsafe.ReadUnaligned<int>(ptr + 12);
+                if (magic != MmapMagic || version != MmapVersion || keyCount < 0 || postingCount < 0)
+                {
+                    return false;
+                }
+
+                long keyOffsetsOff = MmapHeaderBytes;
+                long postingOffsetsOff = keyOffsetsOff + (long)(keyCount + 1) * sizeof(int);
+                long keyBytesOff = postingOffsetsOff + (long)(keyCount + 1) * sizeof(int);
+                if (keyBytesOff > fileInfo.Length) return false;
+
+                int totalKeyBytes = Unsafe.ReadUnaligned<int>(ptr + keyOffsetsOff + (long)keyCount * sizeof(int));
+                long postingsOff = keyBytesOff + totalKeyBytes;
+                long expectedSize = postingsOff + (long)postingCount * sizeof(uint);
+                if (expectedSize != fileInfo.Length) return false;
+
+                ReleaseMmapLocked();
+                _entries.Clear();
+                _symSpellDeletes.Clear();
+                _sortedKeys = null;
+
+                _mmapFile = mmf;
+                _mmapAccessor = accessor;
+                _mmapPtr = ptr;
+                _mmapKeyCount = keyCount;
+                _mmapPostingCount = postingCount;
+                _mmapKeyOffsetsByteOffset = keyOffsetsOff;
+                _mmapPostingOffsetsByteOffset = postingOffsetsOff;
+                _mmapKeyBytesOffset = keyBytesOff;
+                _mmapPostingsOffset = postingsOff;
+
+                mmf = null;
+                accessor = null;
+                ptr = null;
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+            finally
+            {
+                if (ptr != null && accessor is not null)
+                {
+                    accessor.SafeMemoryMappedViewHandle.ReleasePointer();
+                }
+                accessor?.Dispose();
+                mmf?.Dispose();
+            }
         }
     }
 
@@ -89,6 +254,11 @@ public sealed class PrefixFstIndex
 
         lock (_lock)
         {
+            if (_mmapPtr != null)
+            {
+                return QueryExactOrPrefixMmapLocked(normalizedPrefix, maxCandidates, cancellationToken);
+            }
+
             string[] keys = EnsureSortedKeysLocked();
             int start = Array.BinarySearch(keys, normalizedPrefix, StringComparer.Ordinal);
             if (start < 0)
@@ -135,6 +305,7 @@ public sealed class PrefixFstIndex
 
         lock (_lock)
         {
+            EnsureMutableFromMmapLocked();
             if (_entries.TryGetValue(normalizedTerm, out var exactVal))
             {
                 AppendRecordIds(exactVal, exactBucket, exactSeen, maxCandidates);
@@ -271,6 +442,97 @@ public sealed class PrefixFstIndex
                 }
             }
         }
+    }
+
+    private List<uint> QueryExactOrPrefixMmapLocked(
+        string normalizedPrefix,
+        int maxCandidates,
+        CancellationToken cancellationToken)
+    {
+        var results = new List<uint>();
+        if (_mmapPtr == null || _mmapKeyCount == 0) return results;
+
+        byte[] prefixBytes = Encoding.UTF8.GetBytes(normalizedPrefix);
+        int lo = 0;
+        int hi = _mmapKeyCount - 1;
+        int start = _mmapKeyCount;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            var midKey = GetMmapKeySpan(mid);
+            int cmp = midKey.SequenceCompareTo(prefixBytes);
+            if (cmp >= 0)
+            {
+                start = mid;
+                hi = mid - 1;
+            }
+            else
+            {
+                lo = mid + 1;
+            }
+        }
+
+        var seen = new HashSet<uint>();
+        for (int i = start; i < _mmapKeyCount && results.Count < maxCandidates; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var key = GetMmapKeySpan(i);
+            if (!key.StartsWith(prefixBytes)) break;
+
+            int pStart = Unsafe.ReadUnaligned<int>(_mmapPtr + _mmapPostingOffsetsByteOffset + (long)i * sizeof(int));
+            int pEnd = Unsafe.ReadUnaligned<int>(_mmapPtr + _mmapPostingOffsetsByteOffset + (long)(i + 1) * sizeof(int));
+            for (int p = pStart; p < pEnd && results.Count < maxCandidates; p++)
+            {
+                uint id = Unsafe.ReadUnaligned<uint>(_mmapPtr + _mmapPostingsOffset + (long)p * sizeof(uint));
+                if (seen.Add(id))
+                {
+                    results.Add(id);
+                }
+            }
+        }
+
+        return results;
+    }
+
+    private ReadOnlySpan<byte> GetMmapKeySpan(int index)
+    {
+        int start = Unsafe.ReadUnaligned<int>(_mmapPtr + _mmapKeyOffsetsByteOffset + (long)index * sizeof(int));
+        int end = Unsafe.ReadUnaligned<int>(_mmapPtr + _mmapKeyOffsetsByteOffset + (long)(index + 1) * sizeof(int));
+        return new ReadOnlySpan<byte>(_mmapPtr + _mmapKeyBytesOffset + start, end - start);
+    }
+
+    private void EnsureMutableFromMmapLocked()
+    {
+        if (_mmapPtr == null) return;
+
+        for (int i = 0; i < _mmapKeyCount; i++)
+        {
+            string key = Encoding.UTF8.GetString(GetMmapKeySpan(i));
+            int pStart = Unsafe.ReadUnaligned<int>(_mmapPtr + _mmapPostingOffsetsByteOffset + (long)i * sizeof(int));
+            int pEnd = Unsafe.ReadUnaligned<int>(_mmapPtr + _mmapPostingOffsetsByteOffset + (long)(i + 1) * sizeof(int));
+            for (int p = pStart; p < pEnd; p++)
+            {
+                uint id = Unsafe.ReadUnaligned<uint>(_mmapPtr + _mmapPostingsOffset + (long)p * sizeof(uint));
+                InsertKey(key, id);
+            }
+        }
+        _sortedKeys = null;
+        ReleaseMmapLocked();
+    }
+
+    private void ReleaseMmapLocked()
+    {
+        if (_mmapPtr != null && _mmapAccessor is not null)
+        {
+            _mmapAccessor.SafeMemoryMappedViewHandle.ReleasePointer();
+        }
+        _mmapPtr = null;
+        _mmapAccessor?.Dispose();
+        _mmapAccessor = null;
+        _mmapFile?.Dispose();
+        _mmapFile = null;
+        _mmapKeyCount = 0;
+        _mmapPostingCount = 0;
     }
 
     private static void AppendUniqueUpTo(List<uint> dest, List<uint> source, HashSet<uint> seen, int maxCount)

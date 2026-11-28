@@ -116,9 +116,40 @@ public sealed class BrowserBookmarksSearchProvider : ISearchProviderPlugin
         }
 
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        yield return ("Edge", Path.Combine(localAppData, "Microsoft", "Edge", "User Data", "Default", "Bookmarks"));
-        yield return ("Chrome", Path.Combine(localAppData, "Google", "Chrome", "User Data", "Default", "Bookmarks"));
-        yield return ("Brave", Path.Combine(localAppData, "BraveSoftware", "Brave-Browser", "User Data", "Default", "Bookmarks"));
+        (string Browser, string UserDataDir)[] roots =
+        [
+            ("Edge", Path.Combine(localAppData, "Microsoft", "Edge", "User Data")),
+            ("Chrome", Path.Combine(localAppData, "Google", "Chrome", "User Data")),
+            ("Brave", Path.Combine(localAppData, "BraveSoftware", "Brave-Browser", "User Data"))
+        ];
+
+        foreach (var (browser, userDataDir) in roots)
+        {
+            if (!Directory.Exists(userDataDir)) continue;
+
+            string defaultBookmarks = Path.Combine(userDataDir, "Default", "Bookmarks");
+            if (File.Exists(defaultBookmarks))
+            {
+                yield return (browser, defaultBookmarks);
+            }
+
+            IEnumerable<string> profileDirs;
+            try
+            {
+                profileDirs = Directory.EnumerateDirectories(userDataDir, "Profile *");
+            }
+            catch (IOException) { continue; }
+            catch (UnauthorizedAccessException) { continue; }
+
+            foreach (string profileDir in profileDirs)
+            {
+                string profileBookmarks = Path.Combine(profileDir, "Bookmarks");
+                if (File.Exists(profileBookmarks))
+                {
+                    yield return (browser, profileBookmarks);
+                }
+            }
+        }
     }
 
     private static void CollectBookmarks(string browser, JsonElement node, List<(string, string, string)> results)

@@ -118,6 +118,13 @@ public static class SimdContentScanner
             }
         }
 
+        if (length > 16 * 1024 * 1024)
+        {
+            return TryMatchStreamChunked(
+                stream, needleLower, firstByteTargets, encodingMode,
+                extractSnippet, out lineNumber, out before, out matchText, out after);
+        }
+
         using var mmf = MemoryMappedFile.CreateFromFile(
             stream,
             mapName: null,
@@ -144,6 +151,68 @@ public static class SimdContentScanner
         finally
         {
             accessor.SafeMemoryMappedViewHandle.ReleasePointer();
+        }
+    }
+
+    private static bool TryMatchStreamChunked(
+        FileStream stream,
+        ReadOnlySpan<byte> needleLower,
+        SearchValues<byte>? firstByteTargets,
+        ContentEncodingMode requestedMode,
+        bool extractSnippet,
+        out int lineNumber,
+        out string before,
+        out string matchText,
+        out string after)
+    {
+        lineNumber = 0;
+        before = string.Empty;
+        matchText = string.Empty;
+        after = string.Empty;
+
+        const int chunkSize = 1024 * 1024;
+        int overlap = Math.Max(0, needleLower.Length - 1);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(chunkSize + overlap);
+        try
+        {
+            int carry = 0;
+            bool firstChunk = true;
+            while (true)
+            {
+                int read = stream.Read(buffer, carry, chunkSize);
+                if (read == 0) break;
+
+                var slice = buffer.AsSpan(0, carry + read);
+                if (firstChunk && requestedMode == ContentEncodingMode.Auto)
+                {
+                    _ = DetectEncoding(slice[..Math.Min(4096, slice.Length)], out bool isBinary);
+                    if (isBinary) return false;
+                    firstChunk = false;
+                }
+
+                int matchOffset = FindFirstMatchOffset(slice, needleLower, firstByteTargets);
+                if (matchOffset >= 0)
+                {
+                    if (extractSnippet)
+                    {
+                        ExtractSnippet(slice, matchOffset, needleLower.Length, out lineNumber, out before, out matchText, out after);
+                    }
+                    return true;
+                }
+
+                if (read < chunkSize) break;
+                carry = Math.Min(overlap, slice.Length);
+                if (carry > 0)
+                {
+                    slice[^carry..].CopyTo(buffer.AsSpan(0, carry));
+                }
+            }
+
+            return false;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
         }
     }
 

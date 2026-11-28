@@ -243,6 +243,7 @@
                                           FontSize="12" Padding="8,5">
                                     <ComboBoxItem Content="Midnight Slate" />
                                     <ComboBoxItem Content="Obsidian Amber" />
+                                    <ComboBoxItem Content="System (Auto)" />
                                 </ComboBox>
                             </StackPanel>
                         </Border>

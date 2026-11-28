@@ -130,4 +130,82 @@ public class ReferencePortsTests
 
         Assert.False(WindowSwitcherSearchProvider.TryExtractWindowFilter("quarterly report", out _));
     }
+
+    [Fact]
+    public void SmithWatermanScorer_BoundedMyersLevenshtein64_ShouldComputeExactEditDistance()
+    {
+        Assert.Equal(0, SmithWatermanScorer.BoundedMyersLevenshtein64("quarterly", "quarterly"));
+        Assert.Equal(1, SmithWatermanScorer.BoundedMyersLevenshtein64("quaterly", "quarterly"));
+        Assert.Equal(2, SmithWatermanScorer.BoundedMyersLevenshtein64("qarterl", "quarterly"));
+    }
+
+    [Fact]
+    public void SemanticVectorIndex_BinaryQuantizationAndPopCountHamming_ShouldPreserveSimilarityOrder()
+    {
+        float[] query = [1.0f, -1.0f, 1.0f, -1.0f, 0.5f, 0.5f, -0.5f, -0.5f];
+        float[] close = [0.8f, -0.2f, 0.9f, -0.7f, 0.1f, 0.3f, -0.1f, -0.9f];
+        float[] far = [-1.0f, 1.0f, -1.0f, 1.0f, -0.5f, -0.5f, 0.5f, 0.5f];
+
+        ulong[] qBin = SemanticVectorIndex.QuantizeBinary(query);
+        ulong[] cBin = SemanticVectorIndex.QuantizeBinary(close);
+        ulong[] fBin = SemanticVectorIndex.QuantizeBinary(far);
+
+        Assert.Equal(0, SemanticVectorIndex.HammingDistance(qBin, cBin));
+        Assert.Equal(8, SemanticVectorIndex.HammingDistance(qBin, fBin));
+    }
+
+    [Fact]
+    public void PrefixFstIndex_SaveAndLoadMmap_ShouldQueryZeroCopyAndMaterializeOnMutation()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "fs_fst_mmap_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var fstPath = Path.Combine(tempDir, "prefix.fst");
+
+        try
+        {
+            using (var writer = new PrefixFstIndex())
+            {
+                writer.Add(1, "alpha");
+                writer.Add(2, "alpha_beta");
+                writer.Add(3, "alphabet");
+                writer.Add(4, "beta");
+                Assert.True(writer.SaveMmap(fstPath));
+            }
+
+            using var reader = new PrefixFstIndex();
+            Assert.True(reader.TryLoadMmap(fstPath));
+            Assert.Equal(4, reader.UniqueKeyCount);
+
+            var prefixMatches = reader.QueryExactOrPrefix("alp", 10);
+            Assert.Equal(3, prefixMatches.Count);
+            Assert.Contains(1u, prefixMatches);
+            Assert.Contains(2u, prefixMatches);
+            Assert.Contains(3u, prefixMatches);
+
+            var fuzzyMatches = reader.QueryFuzzy("alpa", 1, 10);
+            Assert.Contains(1u, fuzzyMatches);
+
+            reader.Add(5, "alpinist");
+            var updatedMatches = reader.QueryExactOrPrefix("alp", 10);
+            Assert.Equal(4, updatedMatches.Count);
+            Assert.Contains(5u, updatedMatches);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void NtfsMftIndexProvider_TryOpenLiveUsnSession_ShouldHandleAccessOrReturnValidSession()
+    {
+        var provider = new NtfsMftIndexProvider();
+        var root = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
+        using var session = provider.TryOpenLiveUsnSession(root, [root]);
+        if (session is not null)
+        {
+            _ = session.PollDelta(CancellationToken.None, out _);
+            Assert.Equal(root, session.VolumeRoot);
+        }
+    }
 }

@@ -47,13 +47,19 @@ public static class HighlightTextBehavior
         string text = GetSourceText(textBlock) ?? string.Empty;
         string rawQuery = GetHighlightQuery(textBlock) ?? string.Empty;
 
-        textBlock.Inlines.Clear();
-        if (text.Length == 0) return;
+        if (text.Length == 0)
+        {
+            textBlock.Text = string.Empty;
+            return;
+        }
 
         var terms = ExtractHighlightTerms(rawQuery);
         if (terms.Length == 0)
         {
-            textBlock.Inlines.Add(new Run(text));
+            if (textBlock.Text != text || textBlock.Inlines.Count > 1)
+            {
+                textBlock.Text = text;
+            }
             return;
         }
 
@@ -72,9 +78,14 @@ public static class HighlightTextBehavior
 
         if (intervals.Count == 0)
         {
-            textBlock.Inlines.Add(new Run(text));
+            if (textBlock.Text != text || textBlock.Inlines.Count > 1)
+            {
+                textBlock.Text = text;
+            }
             return;
         }
+
+        textBlock.Inlines.Clear();
 
         intervals.Sort(static (a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : a.End.CompareTo(b.End));
 

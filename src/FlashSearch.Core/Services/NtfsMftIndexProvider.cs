@@ -15,7 +15,7 @@ namespace FlashSearch.Core.Services;
 /// This provider never creates or resizes a USN journal. It returns null when the existing
 /// journal, volume access, or record format is unavailable so callers can use directory scanning.
 /// </summary>
-internal sealed class NtfsMftIndexProvider
+public sealed class NtfsMftIndexProvider
 {
     private const uint FsctlQueryUsnJournal = 0x000900F4;
     private const uint FsctlEnumUsnData = 0x000900B3;
@@ -144,25 +144,31 @@ internal sealed class NtfsMftIndexProvider
             var rootFileReference = ((ulong)rootInformation.FileIndexHigh << 32) | rootInformation.FileIndexLow;
             var journal = QueryUsnJournal(volumeHandle, cancellationToken);
             var directories = new Dictionary<ulong, MftDirectoryEntry>();
+            var pendingFiles = new List<(ulong ParentFrn, string Name, FileAttributes Attributes)>();
+
+            // Single-pass MFT enumeration: collect directories and buffer file records in one pass
+            // instead of scanning the entire MFT twice or calling File.GetAttributes per file.
             EnumerateUsnRecords(volumeHandle, journal.NextUsn, cancellationToken, record =>
             {
-                if ((record.Attributes & FileAttributeDirectory) == 0)
+                if ((record.Attributes & FileAttributeDirectory) != 0)
                 {
-                    return;
+                    var directory = new MftDirectoryEntry(record.FileReferenceNumber, record.ParentFileReferenceNumber,
+                        record.Name, (FileAttributes)record.Attributes);
+                    if (!directories.TryAdd(record.FileReferenceNumber, directory) &&
+                        directories[record.FileReferenceNumber] != directory)
+                    {
+                        throw new NotSupportedException("The MFT contained conflicting directory records.");
+                    }
                 }
-
-                var directory = new MftDirectoryEntry(record.FileReferenceNumber, record.ParentFileReferenceNumber,
-                    record.Name, (FileAttributes)record.Attributes);
-                if (!directories.TryAdd(record.FileReferenceNumber, directory) &&
-                    directories[record.FileReferenceNumber] != directory)
+                else
                 {
-                    throw new NotSupportedException("The MFT contained conflicting directory records.");
+                    pendingFiles.Add((record.ParentFileReferenceNumber, record.Name, (FileAttributes)record.Attributes));
                 }
             });
 
             var pathCache = BuildRootPathCache(volumeRoot, normalizedRoots, directories, rootFileReference, cancellationToken);
 
-            var result = new List<MftIndexedEntry>();
+            var result = new List<MftIndexedEntry>(pendingFiles.Count + directories.Count);
             foreach (var directory in directories.Values)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -173,29 +179,28 @@ internal sealed class NtfsMftIndexProvider
                     continue;
                 }
 
-                if (TryGetCurrentAttributes(directoryPath, true, out var currentAttributes))
-                {
-                    result.Add(new MftIndexedEntry(directoryPath, true, currentAttributes));
-                }
+                result.Add(new MftIndexedEntry(directoryPath, true, directory.Attributes));
             }
 
-            EnumerateUsnRecords(volumeHandle, journal.NextUsn, cancellationToken, record =>
+            foreach (var file in pendingFiles)
             {
-                if ((record.Attributes & FileAttributeDirectory) != 0 ||
-                    !pathCache.TryGetValue(record.ParentFileReferenceNumber, out var parentPath) ||
-                    directories.TryGetValue(record.ParentFileReferenceNumber, out var parentDirectory) &&
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!pathCache.TryGetValue(file.ParentFrn, out var parentPath))
+                {
+                    continue;
+                }
+                if (directories.TryGetValue(file.ParentFrn, out var parentDirectory) &&
                     (parentDirectory.Attributes & FileAttributes.ReparsePoint) != 0)
                 {
-                    return;
+                    continue;
                 }
 
-                var fullPath = Path.Combine(parentPath, record.Name);
-                if (IsInsideAnyRoot(fullPath, normalizedRoots) &&
-                    TryGetCurrentAttributes(fullPath, false, out var currentAttributes))
+                var fullPath = Path.Combine(parentPath, file.Name);
+                if (IsInsideAnyRoot(fullPath, normalizedRoots))
                 {
-                    result.Add(new MftIndexedEntry(fullPath, false, currentAttributes));
+                    result.Add(new MftIndexedEntry(fullPath, false, file.Attributes));
                 }
-            });
+            }
 
             return result;
         }
@@ -391,14 +396,34 @@ internal sealed class NtfsMftIndexProvider
                         throw new IOException("The MFT enumeration contained an invalid USN record length.");
                     }
 
-                    if (majorVersion != 2 || minorVersion != 0)
+                    const int UsnRecordV3HeaderSize = 76;
+                    if (majorVersion == 4)
+                    {
+                        // USN_RECORD_V4 tracks file extents without filenames; skip cleanly.
+                        offset += recordLength;
+                        continue;
+                    }
+                    bool isV2 = majorVersion == 2 && minorVersion == 0;
+                    bool isV3 = majorVersion == 3 && minorVersion == 0;
+                    if (!isV2 && !isV3)
                     {
                         throw new NotSupportedException($"USN record version {majorVersion}.{minorVersion} is not supported.");
                     }
 
-                    var fileNameLength = unchecked((ushort)Marshal.ReadInt16(recordPointer, 56));
-                    var fileNameOffset = unchecked((ushort)Marshal.ReadInt16(recordPointer, 58));
-                    if (fileNameLength == 0 || (fileNameLength & 1) != 0 || fileNameOffset < UsnRecordV2HeaderSize ||
+                    int minHeaderSize = isV3 ? UsnRecordV3HeaderSize : UsnRecordV2HeaderSize;
+                    if (recordLength < minHeaderSize)
+                    {
+                        throw new IOException("The MFT enumeration contained an invalid USN record length.");
+                    }
+
+                    int nameLenOffset = isV3 ? 72 : 56;
+                    int nameOffOffset = isV3 ? 74 : 58;
+                    int attrOffset = isV3 ? 68 : 52;
+                    int parentFrnOffset = isV3 ? 24 : 16;
+
+                    var fileNameLength = unchecked((ushort)Marshal.ReadInt16(recordPointer, nameLenOffset));
+                    var fileNameOffset = unchecked((ushort)Marshal.ReadInt16(recordPointer, nameOffOffset));
+                    if (fileNameLength == 0 || (fileNameLength & 1) != 0 || fileNameOffset < minHeaderSize ||
                         fileNameOffset + fileNameLength > recordLength)
                     {
                         throw new IOException("The MFT enumeration contained invalid filename bounds.");
@@ -412,8 +437,8 @@ internal sealed class NtfsMftIndexProvider
 
                     visit(new UsnRecord(
                         unchecked((ulong)Marshal.ReadInt64(recordPointer, 8)),
-                        unchecked((ulong)Marshal.ReadInt64(recordPointer, 16)),
-                        unchecked((uint)Marshal.ReadInt32(recordPointer, 52)),
+                        unchecked((ulong)Marshal.ReadInt64(recordPointer, parentFrnOffset)),
+                        unchecked((uint)Marshal.ReadInt32(recordPointer, attrOffset)),
                         name));
 
                     offset += recordLength;
@@ -550,12 +575,12 @@ internal sealed class NtfsMftIndexProvider
         public uint FileIndexLow;
     }
 
-    private sealed record MftDirectoryEntry(ulong FileReferenceNumber, ulong ParentFileReferenceNumber, string Name, FileAttributes Attributes);
+    internal sealed record MftDirectoryEntry(ulong FileReferenceNumber, ulong ParentFileReferenceNumber, string Name, FileAttributes Attributes);
     private sealed record UsnRecord(ulong FileReferenceNumber, ulong ParentFileReferenceNumber, uint Attributes, string Name);
 
-    internal sealed record MftIndexedEntry(string FullPath, bool IsDirectory, FileAttributes Attributes);
-    internal sealed record UsnJournalCursor(ulong JournalId, long NextUsn);
-    internal sealed record UsnDeltaResult(
+    public sealed record MftIndexedEntry(string FullPath, bool IsDirectory, FileAttributes Attributes);
+    public sealed record UsnJournalCursor(ulong JournalId, long NextUsn);
+    public sealed record UsnDeltaResult(
         UsnJournalCursor NewCursor,
         IReadOnlyList<string> PathsToRefresh,
         IReadOnlyList<string> PathsToRemove);
@@ -755,6 +780,232 @@ internal sealed class NtfsMftIndexProvider
         {
             reason = $"USN journal read failed ({ex.Message}); reconciling folders";
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Opens a persistent live USN journal session for a volume, caching its directory FRN map once
+    /// so subsequent PollDelta calls run in O(delta records) without MFT re-enumeration.
+    /// </summary>
+    public LiveUsnVolumeSession? TryOpenLiveUsnSession(
+        string volumeRoot,
+        IReadOnlyList<string> roots,
+        UsnJournalCursor? startCursor = null)
+    {
+        if (string.IsNullOrWhiteSpace(volumeRoot) || volumeRoot.Length < 2) return null;
+
+        try
+        {
+            var volumeName = $"\\\\.\\{volumeRoot[..2]}";
+            var volumeHandle = CreateFileW(volumeName, GenericRead, FileShareRead | FileShareWrite,
+                IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+            if (volumeHandle.IsInvalid)
+            {
+                volumeHandle.Dispose();
+                return null;
+            }
+
+            try
+            {
+                var journal = QueryUsnJournal(volumeHandle, CancellationToken.None);
+                var cursor = startCursor is { } saved &&
+                             saved.JournalId == journal.UsnJournalId &&
+                             saved.NextUsn >= journal.FirstUsn
+                    ? saved
+                    : new UsnJournalCursor(journal.UsnJournalId, journal.NextUsn);
+
+                var normalizedRoots = roots.Select(NormalizePath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var rootHandle = CreateFileW(volumeRoot, 0, FileShareRead | FileShareWrite,
+                    IntPtr.Zero, OpenExisting, FileFlagBackupSemantics, IntPtr.Zero);
+                ulong rootFileReference;
+                using (rootHandle)
+                {
+                    if (rootHandle.IsInvalid || !GetFileInformationByHandle(rootHandle, out var rootInfo))
+                    {
+                        volumeHandle.Dispose();
+                        return null;
+                    }
+                    rootFileReference = ((ulong)rootInfo.FileIndexHigh << 32) | rootInfo.FileIndexLow;
+                }
+
+                var directories = new Dictionary<ulong, MftDirectoryEntry>();
+                EnumerateUsnRecords(volumeHandle, journal.NextUsn, CancellationToken.None, record =>
+                {
+                    if ((record.Attributes & FileAttributeDirectory) != 0)
+                    {
+                        directories[record.FileReferenceNumber] = new MftDirectoryEntry(
+                            record.FileReferenceNumber, record.ParentFileReferenceNumber, record.Name, (FileAttributes)record.Attributes);
+                    }
+                });
+
+                var pathCache = BuildRootPathCache(volumeRoot, normalizedRoots, directories, rootFileReference, CancellationToken.None);
+                return new LiveUsnVolumeSession(volumeRoot, volumeHandle, normalizedRoots, directories, pathCache, cursor);
+            }
+            catch
+            {
+                volumeHandle.Dispose();
+                throw;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException or Win32Exception or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    public sealed class LiveUsnVolumeSession : IDisposable
+    {
+        private readonly string _volumeRoot;
+        private readonly SafeFileHandle _volumeHandle;
+        private readonly string[] _normalizedRoots;
+        private readonly Dictionary<ulong, MftDirectoryEntry> _directories;
+        private readonly Dictionary<ulong, string> _pathCache;
+        private UsnJournalCursor _cursor;
+        private bool _disposed;
+
+        internal LiveUsnVolumeSession(
+            string volumeRoot,
+            SafeFileHandle volumeHandle,
+            string[] normalizedRoots,
+            Dictionary<ulong, MftDirectoryEntry> directories,
+            Dictionary<ulong, string> pathCache,
+            UsnJournalCursor cursor)
+        {
+            _volumeRoot = volumeRoot;
+            _volumeHandle = volumeHandle;
+            _normalizedRoots = normalizedRoots;
+            _directories = directories;
+            _pathCache = pathCache;
+            _cursor = cursor;
+        }
+
+        public string VolumeRoot => _volumeRoot;
+        public UsnJournalCursor Cursor => _cursor;
+
+        public UsnDeltaResult? PollDelta(CancellationToken cancellationToken, out bool journalReset)
+        {
+            journalReset = false;
+            if (_disposed || _volumeHandle.IsInvalid) return null;
+
+            var journal = QueryUsnJournal(_volumeHandle, cancellationToken);
+            if (journal.UsnJournalId != _cursor.JournalId || _cursor.NextUsn < journal.FirstUsn)
+            {
+                journalReset = true;
+                return null;
+            }
+
+            if (_cursor.NextUsn >= journal.NextUsn)
+            {
+                return new UsnDeltaResult(_cursor, Array.Empty<string>(), Array.Empty<string>());
+            }
+
+            var toRefresh = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var toRemove = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            var readData = new ReadUsnJournalData
+            {
+                StartUsn = _cursor.NextUsn,
+                ReasonMask = UsnReasonCatchUpMask,
+                ReturnOnlyOnClose = 0,
+                Timeout = 0,
+                BytesToWaitFor = 0,
+                UsnJournalId = _cursor.JournalId
+            };
+
+            var inputSize = Marshal.SizeOf<ReadUsnJournalData>();
+            var inputBuffer = Marshal.AllocHGlobal(inputSize);
+            var outputBuffer = Marshal.AllocHGlobal(EnumerationBufferSize);
+            long currentUsn = _cursor.NextUsn;
+            try
+            {
+                while (currentUsn < journal.NextUsn)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    readData.StartUsn = currentUsn;
+                    Marshal.StructureToPtr(readData, inputBuffer, false);
+                    if (!DeviceIoControl(_volumeHandle, FsctlReadUsnJournal, inputBuffer, (uint)inputSize,
+                            outputBuffer, EnumerationBufferSize, out var bytesReturned, IntPtr.Zero))
+                    {
+                        var err = Marshal.GetLastWin32Error();
+                        if (err == ErrorHandleEof) break;
+                        throw new Win32Exception(err);
+                    }
+
+                    if (bytesReturned <= sizeof(long)) break;
+
+                    var nextUsn = Marshal.ReadInt64(outputBuffer);
+                    var offset = sizeof(long);
+                    while (offset + UsnRecordV2HeaderSize <= bytesReturned)
+                    {
+                        var recordLength = Marshal.ReadInt32(outputBuffer, offset);
+                        if (recordLength < UsnRecordV2HeaderSize || offset + recordLength > bytesReturned) break;
+
+                        var majorVersion = Marshal.ReadInt16(outputBuffer, offset + 4);
+                        if (majorVersion == 2)
+                        {
+                            var frn = (ulong)Marshal.ReadInt64(outputBuffer, offset + 8);
+                            var parentFrn = (ulong)Marshal.ReadInt64(outputBuffer, offset + 16);
+                            var usnReason = (uint)Marshal.ReadInt32(outputBuffer, offset + 40);
+                            var fileAttrs = (uint)Marshal.ReadInt32(outputBuffer, offset + 52);
+                            var fileNameLength = (ushort)Marshal.ReadInt16(outputBuffer, offset + 56);
+                            var fileNameOffset = (ushort)Marshal.ReadInt16(outputBuffer, offset + 58);
+
+                            if (fileNameLength > 0 && (fileNameLength & 1) == 0 &&
+                                fileNameOffset >= UsnRecordV2HeaderSize &&
+                                fileNameOffset + fileNameLength <= recordLength &&
+                                _pathCache.TryGetValue(parentFrn, out var parentPath))
+                            {
+                                var name = Marshal.PtrToStringUni(outputBuffer + offset + fileNameOffset, fileNameLength / 2);
+                                if (!string.IsNullOrEmpty(name) && name is not ("." or ".."))
+                                {
+                                    var fullPath = Path.Combine(parentPath, name);
+                                    if ((fileAttrs & FileAttributeDirectory) != 0)
+                                    {
+                                        if ((usnReason & (UsnReasonFileDelete | UsnReasonRenameOldName)) != 0)
+                                        {
+                                            _directories.Remove(frn);
+                                            _pathCache.Remove(frn);
+                                        }
+                                        else
+                                        {
+                                            _directories[frn] = new MftDirectoryEntry(frn, parentFrn, name, (FileAttributes)fileAttrs);
+                                            _pathCache[frn] = fullPath;
+                                        }
+                                    }
+
+                                    if (IsInsideAnyRoot(fullPath, _normalizedRoots))
+                                    {
+                                        if ((usnReason & (UsnReasonFileDelete | UsnReasonRenameOldName)) != 0)
+                                            toRemove.Add(fullPath);
+                                        else
+                                            toRefresh.Add(fullPath);
+                                    }
+                                }
+                            }
+                        }
+
+                        offset += recordLength;
+                    }
+
+                    if (nextUsn <= currentUsn) break;
+                    currentUsn = nextUsn;
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(inputBuffer);
+                Marshal.FreeHGlobal(outputBuffer);
+            }
+
+            _cursor = new UsnJournalCursor(journal.UsnJournalId, journal.NextUsn);
+            return new UsnDeltaResult(_cursor, toRefresh.ToArray(), toRemove.ToArray());
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _volumeHandle.Dispose();
         }
     }
 }

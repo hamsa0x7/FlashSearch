@@ -111,12 +111,30 @@ public static class SmithWatermanScorer
             return 0;
         }
 
-        // Fast exact substring check when pattern is short or exact
+        // Fast exact substring check
         int exactIdx = normalizedText.IndexOf(normalizedPattern, StringComparison.Ordinal);
+
+        // Nucleo-style subsequence prefilter: reject non-matching texts in O(n) before DP
+        if (exactIdx < 0)
+        {
+            int pos = 0;
+            for (int i = 0; i < m; i++)
+            {
+                int found = normalizedText[pos..].IndexOf(normalizedPattern[i]);
+                if (found < 0) return 0;
+                pos += found + 1;
+            }
+        }
 
         if (n > MaxStackTextLength || m > MaxStackPatternLength)
         {
-            return exactIdx >= 0 ? ScoreMatch * m + (exactIdx == 0 ? 32 : 8) : 0;
+            if (exactIdx >= 0)
+            {
+                return ScoreMatch * m + (exactIdx == 0 ? 32 : 8);
+            }
+
+            // Greedy subsequence fallback for long paths > 256 chars
+            return ScoreMatch * m;
         }
 
         Span<int> prevRow = stackalloc int[n];
@@ -243,6 +261,14 @@ public static class SmithWatermanScorer
             return maxDistance + 1;
         }
 
+        // O(n) Myers 64-bit bit-parallel Levenshtein pre-filter (rapidfuzz-cpp / nucleo strategy).
+        // Any Damerau transposition reduces edit distance by at most maxDistance, so if standard
+        // Levenshtein exceeds 2 * maxDistance, Damerau-Levenshtein cannot be <= maxDistance.
+        if (m <= 64 && BoundedMyersLevenshtein64(source, target) > maxDistance * 2)
+        {
+            return maxDistance + 1;
+        }
+
         int stride = m + 1;
         Span<int> d = stackalloc int[(n + 1) * stride];
 
@@ -278,6 +304,76 @@ public static class SmithWatermanScorer
         }
 
         return d[n * stride + m];
+    }
+
+    /// <summary>
+    /// Myers' O(n) 64-bit bit-parallel Levenshtein distance for patterns up to 64 characters,
+    /// with precomputed ASCII PatternMatchVector (rapidfuzz-cpp style).
+    /// </summary>
+    public static int BoundedMyersLevenshtein64(ReadOnlySpan<char> text, ReadOnlySpan<char> pattern)
+    {
+        // Strip common prefix and suffix (rapidfuzz-cpp remove_common_affix)
+        int start = 0;
+        int minLen = Math.Min(text.Length, pattern.Length);
+        while (start < minLen && text[start] == pattern[start]) start++;
+        int textEnd = text.Length;
+        int patEnd = pattern.Length;
+        while (textEnd > start && patEnd > start && text[textEnd - 1] == pattern[patEnd - 1])
+        {
+            textEnd--;
+            patEnd--;
+        }
+
+        text = text[start..textEnd];
+        pattern = pattern[start..patEnd];
+
+        int m = pattern.Length;
+        if (m == 0) return text.Length;
+        if (text.Length == 0) return m;
+        if (m > 64) return Math.Max(text.Length, m);
+
+        Span<ulong> asciiEq = stackalloc ulong[128];
+        asciiEq.Clear();
+        bool hasNonAscii = false;
+        for (int j = 0; j < m; j++)
+        {
+            char pc = pattern[j];
+            if (pc < 128) asciiEq[pc] |= 1UL << j;
+            else hasNonAscii = true;
+        }
+
+        ulong vp = ulong.MaxValue;
+        ulong vn = 0;
+        int score = m;
+        ulong highBit = 1UL << (m - 1);
+
+        for (int i = 0; i < text.Length; i++)
+        {
+            char tc = text[i];
+            ulong eq = tc < 128 ? asciiEq[tc] : 0UL;
+            if (hasNonAscii && tc >= 128)
+            {
+                for (int j = 0; j < m; j++)
+                {
+                    if (pattern[j] == tc) eq |= 1UL << j;
+                }
+            }
+
+            ulong xv = eq | vn;
+            ulong xh = (((eq & vp) + vp) ^ vp) | eq;
+            ulong ph = vn | ~(xh | vp);
+            ulong mh = vp & xh;
+
+            if ((ph & highBit) != 0) score++;
+            else if ((mh & highBit) != 0) score--;
+
+            ph = (ph << 1) | 1UL;
+            mh <<= 1;
+            vp = mh | ~(xv | ph);
+            vn = ph & xv;
+        }
+
+        return score;
     }
 
     private static int ComputeBoundaryBonus(char prev, char curr)

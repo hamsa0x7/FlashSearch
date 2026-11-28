@@ -76,19 +76,23 @@ public sealed class WindowSwitcherSearchProvider : ISearchProviderPlugin
 
                 if (processFilter is not null)
                 {
-                    if (!win.ProcessName.Contains(processFilter, StringComparison.OrdinalIgnoreCase))
+                    if (!win.ProcessName.Contains(processFilter, StringComparison.OrdinalIgnoreCase) &&
+                        !MatchesAcronym(win.ProcessName, processFilter))
                     {
                         continue;
                     }
                     if (titleFilter.Length > 0 &&
-                        !win.Title.Contains(titleFilter, StringComparison.OrdinalIgnoreCase))
+                        !win.Title.Contains(titleFilter, StringComparison.OrdinalIgnoreCase) &&
+                        !MatchesAcronym(win.Title, titleFilter))
                     {
                         continue;
                     }
                 }
                 else if (titleFilter.Length > 0 &&
                          !win.Title.Contains(titleFilter, StringComparison.OrdinalIgnoreCase) &&
-                         !win.ProcessName.Contains(titleFilter, StringComparison.OrdinalIgnoreCase))
+                         !win.ProcessName.Contains(titleFilter, StringComparison.OrdinalIgnoreCase) &&
+                         !MatchesAcronym(win.Title, titleFilter) &&
+                         !MatchesAcronym(win.ProcessName, titleFilter))
                 {
                     continue;
                 }
@@ -112,6 +116,34 @@ public sealed class WindowSwitcherSearchProvider : ISearchProviderPlugin
 
             return results;
         }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Acronym / CamelCase matcher (e.g. "vsc" -> "Visual Studio Code"), inspired by Switcheroo's SignificantCharactersMatcher.
+    /// </summary>
+    internal static bool MatchesAcronym(string text, string query)
+    {
+        if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(query) || query.Length > text.Length)
+        {
+            return false;
+        }
+
+        int qi = 0;
+        char prev = '\0';
+        for (int i = 0; i < text.Length && qi < query.Length; i++)
+        {
+            char c = text[i];
+            bool isSignificant = i == 0 ||
+                                 !char.IsLetterOrDigit(prev) ||
+                                 (char.IsLower(prev) && char.IsUpper(c));
+            if (isSignificant && char.ToUpperInvariant(c) == char.ToUpperInvariant(query[qi]))
+            {
+                qi++;
+            }
+            prev = c;
+        }
+
+        return qi == query.Length;
     }
 
     public static bool TryExtractWindowFilter(string rawQuery, out string filterText)

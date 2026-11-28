@@ -55,7 +55,12 @@ public partial class SettingsDrawer : UserControl
         _hotKeyVirtualKey = appSettings.HotKeyVirtualKey != 0 ? appSettings.HotKeyVirtualKey : 0x20u;
         _hotKeyDisplay = !string.IsNullOrWhiteSpace(appSettings.HotKeyDisplay) ? appSettings.HotKeyDisplay : "Ctrl+Alt+Space";
         HotKeyRecorderBox.Text = _hotKeyDisplay;
-        ThemeComboBox.SelectedIndex = string.Equals(appSettings.Theme, ThemeManager.ObsidianAmber, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        ThemeComboBox.SelectedIndex = appSettings.Theme switch
+        {
+            ThemeManager.ObsidianAmber => 1,
+            ThemeManager.SystemAuto => 2,
+            _ => 0
+        };
 
         foreach (var item in appSettings.CustomContextMenuItems)
         {

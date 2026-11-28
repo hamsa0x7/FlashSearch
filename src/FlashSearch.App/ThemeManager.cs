@@ -8,11 +8,19 @@ internal static class ThemeManager
 {
     public const string MidnightSlate = "Midnight Slate";
     public const string ObsidianAmber = "Obsidian Amber";
+    public const string SystemAuto = "System (Auto)";
 
     public static void ApplyTheme(string? themeName)
     {
         var resources = Application.Current?.Resources;
         if (resources is null) return;
+
+        if (string.Equals(themeName, SystemAuto, StringComparison.OrdinalIgnoreCase))
+        {
+            var sysTheme = Wpf.Ui.Appearance.ApplicationThemeManager.GetSystemTheme();
+            bool isDarkSystem = sysTheme != Wpf.Ui.Appearance.SystemTheme.Light;
+            themeName = isDarkSystem ? ObsidianAmber : MidnightSlate;
+        }
 
         bool isObsidian = string.Equals(themeName, ObsidianAmber, StringComparison.OrdinalIgnoreCase);
 

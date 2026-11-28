@@ -1102,6 +1102,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         if (ViewModel.SelectedResult is { } item)
         {
+            if (FilePreviewerAdapter.TryPreviewExternal(item.FullPath))
+            {
+                return;
+            }
             var preview = new PreviewWindow(item.FullPath) { Owner = this };
             preview.Show();
         }
@@ -1953,8 +1957,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         if (e.Key == Key.P && Keyboard.Modifiers == ModifierKeys.Alt && ViewModel.SelectedResult is { } selectedForPreview)
         {
-            var preview = new PreviewWindow(selectedForPreview.FullPath) { Owner = this };
-            preview.Show();
+            if (!FilePreviewerAdapter.TryPreviewExternal(selectedForPreview.FullPath))
+            {
+                var preview = new PreviewWindow(selectedForPreview.FullPath) { Owner = this };
+                preview.Show();
+            }
             e.Handled = true;
         }
         else if (e.Key == Key.B && Keyboard.Modifiers == ModifierKeys.Control)
@@ -2012,12 +2019,30 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 e.Handled = true;
             }
         }
+        else if (!_isSettingsDrawerOpen && e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            if (ViewModel.SelectedResult is { } selected &&
+                (File.Exists(selected.FullPath) || Directory.Exists(selected.FullPath)))
+            {
+                NativeShellActions.OpenFolderAndSelectFile(selected.FullPath);
+                e.Handled = true;
+            }
+        }
         else if (!_isSettingsDrawerOpen && e.Key == Key.System && e.SystemKey == Key.Enter && Keyboard.Modifiers == ModifierKeys.Alt)
         {
             if (ViewModel.SelectedResult is { } selected &&
                 (File.Exists(selected.FullPath) || Directory.Exists(selected.FullPath)))
             {
-                NativeShellActions.ShowFileProperties(selected.FullPath);
+                bool wasTopmost = Topmost;
+                Topmost = false;
+                try
+                {
+                    NativeShellActions.ShowFileProperties(selected.FullPath);
+                }
+                finally
+                {
+                    Topmost = wasTopmost;
+                }
                 e.Handled = true;
             }
         }
@@ -2025,7 +2050,16 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             if (ViewModel.SelectedResult is { } selected && File.Exists(selected.FullPath))
             {
-                NativeShellActions.ShowOpenWithDialog(selected.FullPath, new WindowInteropHelper(this).Handle);
+                bool wasTopmost = Topmost;
+                Topmost = false;
+                try
+                {
+                    NativeShellActions.ShowOpenWithDialog(selected.FullPath, new WindowInteropHelper(this).Handle);
+                }
+                finally
+                {
+                    Topmost = wasTopmost;
+                }
                 e.Handled = true;
             }
         }

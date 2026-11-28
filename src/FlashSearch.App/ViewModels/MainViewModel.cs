@@ -578,6 +578,40 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
                 return;
             }
 
+            if (ProcessKillerSearchProvider.TryKillProcessUri(item.FullPath, out string killMessage))
+            {
+                StatusText = killMessage;
+                return;
+            }
+
+            if (item.FullPath.StartsWith("ms-settings:", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo(item.FullPath) { UseShellExecute = true });
+                }
+                catch (Exception ex)
+                {
+                    StatusText = $"Unable to open '{item.Name}': {ex.Message}";
+                }
+                return;
+            }
+
+            if (item.FullPath.StartsWith("calc:", StringComparison.OrdinalIgnoreCase) ||
+                item.FullPath.StartsWith(FlashSearch.App.Plugins.ClipboardHistorySearchProvider.ClipUriPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                string copyValue = item.FullPath.StartsWith(FlashSearch.App.Plugins.ClipboardHistorySearchProvider.ClipUriPrefix, StringComparison.OrdinalIgnoreCase)
+                    ? item.FullPath[FlashSearch.App.Plugins.ClipboardHistorySearchProvider.ClipUriPrefix.Length..]
+                    : item.Name;
+                try
+                {
+                    Clipboard.SetText(copyValue);
+                    StatusText = $"Copied '{item.Name}' to clipboard.";
+                }
+                catch { }
+                return;
+            }
+
             if (File.Exists(item.FullPath) || Directory.Exists(item.FullPath))
             {
                 try
@@ -1348,6 +1382,10 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
         registry.Register(new DevWorkspaceSearchProvider());
         registry.Register(new WindowSwitcherSearchProvider());
         registry.Register(new InstalledAppsSearchProvider());
+        registry.Register(new ProcessKillerSearchProvider());
+        registry.Register(new FlashSearch.App.Plugins.ClipboardHistorySearchProvider());
+        registry.Register(new ValueGeneratorSearchProvider());
+        registry.Register(new WindowsSettingsSearchProvider());
         registry.Register(new NotesSearchProvider());
         registry.Register(new BatchFlattenStashPlugin());
         registry.Register(new CopyPathsStashPlugin());

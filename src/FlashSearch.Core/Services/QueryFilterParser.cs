@@ -14,6 +14,15 @@ public enum ContentEncodingMode
     Ansi = 4
 }
 
+public enum QuerySortMode
+{
+    Relevance = 0,
+    Name = 1,
+    Size = 2,
+    DateModified = 3,
+    Path = 4
+}
+
 public sealed record ParsedQueryFilters(
     string CleanQuery,
     string? ContentTerm,
@@ -25,22 +34,53 @@ public sealed record ParsedQueryFilters(
     DateTime? ModifiedAfterUtc,
     ContentEncodingMode ContentEncoding = ContentEncodingMode.Auto,
     IReadOnlyList<char>? DriveLetters = null,
-    string? ParentDirTerm = null)
+    string? ParentDirTerm = null,
+    IReadOnlyList<string>? ExcludedExtensions = null,
+    IReadOnlyList<string>? ExcludedTerms = null,
+    QuerySortMode SortMode = QuerySortMode.Relevance,
+    int? MaxDepth = null,
+    bool? EmptyOnly = null)
 {
     public bool HasPostFilters =>
         Extensions.Count > 0 ||
+        (ExcludedExtensions is { Count: > 0 }) ||
+        (ExcludedTerms is { Count: > 0 }) ||
         !string.IsNullOrEmpty(PathContains) ||
         MinSizeBytes.HasValue ||
         MaxSizeBytes.HasValue ||
         ModifiedAfterUtc.HasValue ||
         (DriveLetters is { Count: > 0 }) ||
-        !string.IsNullOrEmpty(ParentDirTerm);
+        !string.IsNullOrEmpty(ParentDirTerm) ||
+        MaxDepth.HasValue ||
+        EmptyOnly.HasValue;
 
     public bool MatchesItem(SearchResultItem item)
     {
         if (Category != FileCategory.All && item.Category != Category)
         {
             return false;
+        }
+
+        if (ExcludedExtensions is { Count: > 0 })
+        {
+            foreach (string ex in ExcludedExtensions)
+            {
+                if (string.Equals(item.Extension, ex, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+        }
+
+        if (ExcludedTerms is { Count: > 0 })
+        {
+            foreach (string term in ExcludedTerms)
+            {
+                if (item.Name.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return false;
+                }
+            }
         }
 
         if (DriveLetters is { Count: > 0 })
@@ -132,6 +172,30 @@ public sealed record ParsedQueryFilters(
             }
         }
 
+        if (MaxDepth.HasValue && !string.IsNullOrEmpty(item.FullPath))
+        {
+            int depth = 0;
+            foreach (char ch in item.FullPath)
+            {
+                if (ch == '\\' || ch == '/') depth++;
+            }
+            if (depth > MaxDepth.Value)
+            {
+                return false;
+            }
+        }
+
+        if (EmptyOnly.HasValue)
+        {
+            bool isEmpty = item.IsDirectory
+                ? (System.IO.Directory.Exists(item.FullPath) && !System.Linq.Enumerable.Any(System.IO.Directory.EnumerateFileSystemEntries(item.FullPath)))
+                : item.SizeBytes == 0;
+            if (isEmpty != EmptyOnly.Value)
+            {
+                return false;
+            }
+        }
+
         return true;
     }
 }
@@ -152,6 +216,8 @@ public static class QueryFilterParser
         var terms = new List<string>();
         var contentTerms = new List<string>();
         var extensions = new List<string>();
+        List<string>? excludedExtensions = null;
+        List<string>? excludedTerms = null;
         List<char>? driveLetters = null;
         string? parentDirTerm = null;
         FileCategory category = baseCategory;
@@ -160,10 +226,33 @@ public static class QueryFilterParser
         long? maxSize = null;
         DateTime? modifiedAfter = null;
         ContentEncodingMode contentEncoding = ContentEncodingMode.Auto;
+        QuerySortMode sortMode = QuerySortMode.Relevance;
+        int? maxDepth = null;
+        bool? emptyOnly = null;
 
         var parts = rawQuery.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         foreach (string part in parts)
         {
+            if (part.Length > 1 && (part[0] == '-' || part[0] == '!'))
+            {
+                string neg = part[1..];
+                if (neg.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) && neg.Length > 4)
+                {
+                    excludedExtensions ??= [];
+                    foreach (string rawExt in neg[4..].Split(',', StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        excludedExtensions.Add(rawExt.StartsWith('.') ? rawExt : "." + rawExt);
+                    }
+                    continue;
+                }
+                if (!neg.Contains(':'))
+                {
+                    excludedTerms ??= [];
+                    excludedTerms.Add(neg);
+                    continue;
+                }
+            }
+
             int colon = part.IndexOf(':');
             if (colon > 0 && colon < part.Length - 1)
             {
@@ -196,7 +285,7 @@ public static class QueryFilterParser
                     case "in":
                     case "dir":
                     case "path":
-                        pathContains = val.Trim('"');
+                        pathContains = Environment.ExpandEnvironmentVariables(val.Trim('"'));
                         continue;
 
                     case "size":
@@ -204,7 +293,34 @@ public static class QueryFilterParser
                         continue;
 
                     case "modified":
+                    case "dm":
                         modifiedAfter = TryParseModifiedFilter(val);
+                        continue;
+
+                    case "sort":
+                        sortMode = val.ToLowerInvariant() switch
+                        {
+                            "name" => QuerySortMode.Name,
+                            "size" => QuerySortMode.Size,
+                            "date" or "modified" or "dm" => QuerySortMode.DateModified,
+                            "path" => QuerySortMode.Path,
+                            _ => QuerySortMode.Relevance
+                        };
+                        continue;
+
+                    case "depth":
+                    case "parents":
+                        string depthStr = val.TrimStart('<', '=');
+                        if (int.TryParse(depthStr, out int parsedDepth) && parsedDepth >= 0)
+                        {
+                            maxDepth = parsedDepth;
+                        }
+                        continue;
+
+                    case "empty":
+                        emptyOnly = val.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                                    val.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
+                                    val == "1";
                         continue;
 
                     case "content":
@@ -273,7 +389,12 @@ public static class QueryFilterParser
             modifiedAfter,
             contentEncoding,
             driveLetters,
-            parentDirTerm);
+            parentDirTerm,
+            excludedExtensions,
+            excludedTerms,
+            sortMode,
+            maxDepth,
+            emptyOnly);
     }
 
     private static void AddTermOrParentSplit(string token, List<string> terms, ref string? parentDirTerm)
@@ -308,11 +429,31 @@ public static class QueryFilterParser
 
     private static void TryParseSizeFilter(string val, ref long? minSize, ref long? maxSize)
     {
+        int rangeIdx = val.IndexOf("..", StringComparison.Ordinal);
+        if (rangeIdx >= 0)
+        {
+            string left = val[..rangeIdx].Trim();
+            string right = val[(rangeIdx + 2)..].Trim();
+            if (left.Length > 0 && TryParseSizeBytes(left, out long minBytes)) minSize = minBytes;
+            if (right.Length > 0 && TryParseSizeBytes(right, out long maxBytes)) maxSize = maxBytes;
+            return;
+        }
+
         bool isGt = val.StartsWith('>');
         bool isLt = val.StartsWith('<');
         if (!isGt && !isLt) return;
 
-        string numPart = val[1..].Trim().ToLowerInvariant();
+        if (TryParseSizeBytes(val[1..], out long bytes))
+        {
+            if (isGt) minSize = bytes;
+            else maxSize = bytes;
+        }
+    }
+
+    private static bool TryParseSizeBytes(string raw, out long bytes)
+    {
+        bytes = 0;
+        string numPart = raw.Trim().ToLowerInvariant();
         long multiplier = 1;
         if (numPart.EndsWith("gb")) { multiplier = 1024L * 1024 * 1024; numPart = numPart[..^2]; }
         else if (numPart.EndsWith("mb")) { multiplier = 1024L * 1024; numPart = numPart[..^2]; }
@@ -321,10 +462,10 @@ public static class QueryFilterParser
 
         if (double.TryParse(numPart, NumberStyles.Float, CultureInfo.InvariantCulture, out double number) && number >= 0)
         {
-            long bytes = (long)(number * multiplier);
-            if (isGt) minSize = bytes;
-            else maxSize = bytes;
+            bytes = (long)(number * multiplier);
+            return true;
         }
+        return false;
     }
 
     private static DateTime? TryParseModifiedFilter(string val)
@@ -332,6 +473,9 @@ public static class QueryFilterParser
         string lower = val.Trim().ToLowerInvariant();
         DateTime now = DateTime.UtcNow;
         if (lower == "today") return now.Date;
+        if (lower == "yesterday") return now.Date.AddDays(-1);
+        if (lower == "week") return now.AddDays(-7);
+        if (lower == "month") return now.AddDays(-30);
         if (lower.EndsWith('d') && int.TryParse(lower[..^1], out int days) && days > 0)
             return now.AddDays(-days);
         if (lower.EndsWith('h') && int.TryParse(lower[..^1], out int hours) && hours > 0)
