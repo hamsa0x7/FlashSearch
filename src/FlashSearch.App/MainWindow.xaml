@@ -899,10 +899,37 @@
                                            Visibility="{Binding StashPreflightVisibility}" />
                                 <ScrollViewer MaxHeight="88" VerticalScrollBarVisibility="Auto" Margin="0,4,0,0"
                                               Visibility="{Binding IsStashExpanded, Converter={StaticResource BoolToVis}}">
-                                    <ItemsControl ItemsSource="{Binding StashedItems}">
-                                        <ItemsControl.ItemTemplate>
+                                    <ListBox x:Name="Stash1ListBox" ItemsSource="{Binding StashedItems}"
+                                             SelectionMode="Extended" Background="Transparent" BorderThickness="0"
+                                             Padding="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                             HorizontalContentAlignment="Stretch">
+                                        <ListBox.ItemContainerStyle>
+                                            <Style TargetType="ListBoxItem">
+                                                <Setter Property="Padding" Value="4,2" />
+                                                <Setter Property="Margin" Value="0,1" />
+                                                <Setter Property="Background" Value="Transparent" />
+                                                <Setter Property="Template">
+                                                    <Setter.Value>
+                                                        <ControlTemplate TargetType="ListBoxItem">
+                                                            <Border x:Name="ItemBg" Background="{TemplateBinding Background}" CornerRadius="5" Padding="{TemplateBinding Padding}">
+                                                                <ContentPresenter />
+                                                            </Border>
+                                                            <ControlTemplate.Triggers>
+                                                                <Trigger Property="IsMouseOver" Value="True">
+                                                                    <Setter TargetName="ItemBg" Property="Background" Value="#14FFFFFF" />
+                                                                </Trigger>
+                                                                <Trigger Property="IsSelected" Value="True">
+                                                                    <Setter TargetName="ItemBg" Property="Background" Value="#1C304B" />
+                                                                </Trigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </Setter.Value>
+                                                </Setter>
+                                            </Style>
+                                        </ListBox.ItemContainerStyle>
+                                        <ListBox.ItemTemplate>
                                             <DataTemplate>
-                                                <Grid MinHeight="26" Margin="0,2" Background="Transparent"
+                                                <Grid MinHeight="26" Background="Transparent"
                                                       PreviewMouseLeftButtonDown="OnStashItemMouseDown"
                                                       PreviewMouseMove="OnStashItemMouseMove" Cursor="Hand">
                                                     <Grid.ColumnDefinitions>
@@ -921,8 +948,8 @@
                                                             CommandParameter="{Binding}" />
                                                 </Grid>
                                             </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
                                 </ScrollViewer>
                             </StackPanel>
                         </Border>
@@ -980,10 +1007,37 @@
                                 </Grid>
                                 <ScrollViewer MaxHeight="88" VerticalScrollBarVisibility="Auto" Margin="0,4,0,0"
                                               Visibility="{Binding IsStash2Expanded, Converter={StaticResource BoolToVis}}">
-                                    <ItemsControl ItemsSource="{Binding SecondaryStashedItems}">
-                                        <ItemsControl.ItemTemplate>
+                                    <ListBox x:Name="Stash2ListBox" ItemsSource="{Binding SecondaryStashedItems}"
+                                             SelectionMode="Extended" Background="Transparent" BorderThickness="0"
+                                             Padding="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                             HorizontalContentAlignment="Stretch">
+                                        <ListBox.ItemContainerStyle>
+                                            <Style TargetType="ListBoxItem">
+                                                <Setter Property="Padding" Value="4,2" />
+                                                <Setter Property="Margin" Value="0,1" />
+                                                <Setter Property="Background" Value="Transparent" />
+                                                <Setter Property="Template">
+                                                    <Setter.Value>
+                                                        <ControlTemplate TargetType="ListBoxItem">
+                                                            <Border x:Name="ItemBg" Background="{TemplateBinding Background}" CornerRadius="5" Padding="{TemplateBinding Padding}">
+                                                                <ContentPresenter />
+                                                            </Border>
+                                                            <ControlTemplate.Triggers>
+                                                                <Trigger Property="IsMouseOver" Value="True">
+                                                                    <Setter TargetName="ItemBg" Property="Background" Value="#14FFFFFF" />
+                                                                </Trigger>
+                                                                <Trigger Property="IsSelected" Value="True">
+                                                                    <Setter TargetName="ItemBg" Property="Background" Value="#1C304B" />
+                                                                </Trigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </Setter.Value>
+                                                </Setter>
+                                            </Style>
+                                        </ListBox.ItemContainerStyle>
+                                        <ListBox.ItemTemplate>
                                             <DataTemplate>
-                                                <Grid MinHeight="26" Margin="0,2" Background="Transparent"
+                                                <Grid MinHeight="26" Background="Transparent"
                                                       PreviewMouseLeftButtonDown="OnStashItemMouseDown"
                                                       PreviewMouseMove="OnStashItemMouseMove" Cursor="Hand">
                                                     <Grid.ColumnDefinitions>
@@ -999,8 +1053,8 @@
                                                             CommandParameter="{Binding}" />
                                                 </Grid>
                                             </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
+                                        </ListBox.ItemTemplate>
+                                    </ListBox>
                                 </ScrollViewer>
                             </StackPanel>
                         </Border>

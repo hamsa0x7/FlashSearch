@@ -1741,17 +1741,49 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
             : fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
+    // Built-in directory exclusions aligned with omni-search (indexer.rs is_builtin_ignored_dir)
+    // plus .NET/Rust/IDE build & benchmark directories.
+    private static readonly HashSet<string> BuiltinSkippedDirectories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "node_modules",
+        "dist",
+        "venv",
+        ".venv",
+        ".git",
+        "appdata",
+        "obj",
+        "bin",
+        "out",
+        "target",
+        ".next",
+        ".nuxt",
+        ".cache",
+        "cache",
+        ".cargo",
+        ".rustup",
+        ".npm",
+        ".m2",
+        ".nuget",
+        "vendor",
+        "cmake-build-debug",
+        "cmake-build-release",
+        ".yarn",
+        "__pycache__",
+        ".idea",
+        ".vs",
+        ".vscode",
+        ".gradle",
+        ".metadata",
+        ".benchmarks",
+        "system volume information",
+        "temp",
+        "tmp"
+    };
+
     private static bool ShouldSkipDirectory(string name, string fullPath, string root)
     {
-        return string.Equals(name, "node_modules", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(name, ".git", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(name, "bin", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(name, "obj", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(name, "target", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(name, ".vs", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(name, ".idea", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(name, "__pycache__", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(name, ".benchmarks", StringComparison.OrdinalIgnoreCase) ||
+        return name.StartsWith('$') ||
+               BuiltinSkippedDirectories.Contains(name) ||
                IsHighChurnPath(fullPath, root);
     }
 
