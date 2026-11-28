@@ -55,6 +55,7 @@ public partial class PreviewWindow : Window
                     PreviewImage.Source = bitmap;
                     PreviewImage.Visibility = Visibility.Visible;
                     PreviewText.Visibility = Visibility.Collapsed;
+                    OcrActionsPanel.Visibility = Visibility.Visible;
                     PreviewStatus.Text = truncated ? "Image preview is limited to the first 16 MB." : "Image preview · source handle closed";
                     return;
                 }
@@ -128,6 +129,45 @@ public partial class PreviewWindow : Window
         }
 
         return lines.ToString();
+    }
+
+    private async void OnExtractOcrClick(object sender, RoutedEventArgs e)
+    {
+        ExtractOcrButton.IsEnabled = false;
+        PreviewStatus.Text = "Running Windows OCR…";
+        try
+        {
+            var extractor = new FlashSearch.App.Plugins.WindowsMediaOcrExtractor();
+            string? text = await extractor.ExtractTextAsync(_path);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                PreviewStatus.Text = "No readable text detected in this image.";
+                return;
+            }
+
+            PreviewText.Text = text;
+            PreviewText.Visibility = Visibility.Visible;
+            PreviewImage.Visibility = Visibility.Collapsed;
+            CopyOcrButton.Visibility = Visibility.Visible;
+            PreviewStatus.Text = $"OCR extracted {text.Length:N0} characters · select or copy below.";
+        }
+        catch (Exception ex)
+        {
+            PreviewStatus.Text = $"OCR failed: {ex.Message}";
+        }
+        finally
+        {
+            ExtractOcrButton.IsEnabled = true;
+        }
+    }
+
+    private void OnCopyOcrClick(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(PreviewText.Text))
+        {
+            Clipboard.SetText(PreviewText.Text);
+            PreviewStatus.Text = "Copied OCR text to clipboard.";
+        }
     }
 
     private static bool IsImageExtension(string extension) => extension.ToLowerInvariant() is

@@ -150,6 +150,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         SettingsDrawerControl.SettingsSaved += async (_, _) =>
         {
             Topmost = AppSettingsStore.Current.AlwaysOnTop;
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                RegisterConfiguredHotKey(hwnd);
+            }
             ViewModel.NotifyRootsChanged();
             await ViewModel.RefreshSearchAsync();
         };
@@ -182,9 +187,19 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         var source = HwndSource.FromHwnd(handle);
         source?.AddHook(WindowMessageHook);
-        if (!RegisterHotKey(handle, HotKeyId, ModControl | ModAlt | ModNoRepeat, VkSpace))
+        RegisterConfiguredHotKey(handle);
+    }
+
+    private void RegisterConfiguredHotKey(IntPtr handle)
+    {
+        _ = UnregisterHotKey(handle, HotKeyId);
+        var settings = AppSettingsStore.Current;
+        uint mods = (settings.HotKeyModifiers != 0 ? settings.HotKeyModifiers : (ModControl | ModAlt)) | ModNoRepeat;
+        uint vk = settings.HotKeyVirtualKey != 0 ? settings.HotKeyVirtualKey : VkSpace;
+        string display = !string.IsNullOrWhiteSpace(settings.HotKeyDisplay) ? settings.HotKeyDisplay : "Ctrl+Alt+Space";
+        if (!RegisterHotKey(handle, HotKeyId, mods, vk))
         {
-            ViewModel.StatusText = "Global shortcut Ctrl+Alt+Space is already in use.";
+            ViewModel.StatusText = $"Global shortcut {display} is already in use.";
         }
     }
 

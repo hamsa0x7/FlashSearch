@@ -572,7 +572,8 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
             var item = p as SearchResultItem ?? SelectedResult;
             if (item == null) return;
 
-            if (WindowSwitcherSearchProvider.TrySwitchToWindowUri(item.FullPath))
+            if (WindowSwitcherSearchProvider.TrySwitchToWindowUri(item.FullPath) ||
+                InstalledAppsSearchProvider.TryLaunchAppUri(item.FullPath))
             {
                 return;
             }
@@ -1346,6 +1347,7 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
         registry.Register(new BrowserBookmarksSearchProvider());
         registry.Register(new DevWorkspaceSearchProvider());
         registry.Register(new WindowSwitcherSearchProvider());
+        registry.Register(new InstalledAppsSearchProvider());
         registry.Register(new NotesSearchProvider());
         registry.Register(new BatchFlattenStashPlugin());
         registry.Register(new CopyPathsStashPlugin());

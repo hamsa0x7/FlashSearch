@@ -737,7 +737,8 @@
 
                                     <!-- Title, Location & Optional Highlighted Content Snippet -->
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="6,0,10,0">
-                                        <TextBlock Text="{Binding Name}" 
+                                        <TextBlock local:HighlightTextBehavior.SourceText="{Binding Name}"
+                                                   local:HighlightTextBehavior.HighlightQuery="{Binding DataContext.SearchText, RelativeSource={RelativeSource AncestorType=Window}}"
                                                    FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource SearchResultFileName}" 
                                                    TextTrimming="CharacterEllipsis" />
                                         <TextBlock Text="{Binding FullPath}" 

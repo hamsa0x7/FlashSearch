@@ -18,6 +18,10 @@ public partial class SettingsDrawer : UserControl
     public event EventHandler? CloseRequested;
     public event EventHandler? SettingsSaved;
 
+    private uint _hotKeyModifiers = 0x0003;
+    private uint _hotKeyVirtualKey = 0x20;
+    private string _hotKeyDisplay = "Ctrl+Alt+Space";
+
     public SettingsDrawer()
     {
         InitializeComponent();
@@ -47,6 +51,10 @@ public partial class SettingsDrawer : UserControl
         UseNativeShellMenuCheckBox.IsChecked = appSettings.UseNativeShellContextMenu;
         PersistStashCheckBox.IsChecked = appSettings.PersistStashAcrossRestarts;
         AlwaysOnTopCheckBox.IsChecked = appSettings.AlwaysOnTop;
+        _hotKeyModifiers = appSettings.HotKeyModifiers != 0 ? appSettings.HotKeyModifiers : 0x0003u;
+        _hotKeyVirtualKey = appSettings.HotKeyVirtualKey != 0 ? appSettings.HotKeyVirtualKey : 0x20u;
+        _hotKeyDisplay = !string.IsNullOrWhiteSpace(appSettings.HotKeyDisplay) ? appSettings.HotKeyDisplay : "Ctrl+Alt+Space";
+        HotKeyRecorderBox.Text = _hotKeyDisplay;
         ThemeComboBox.SelectedIndex = string.Equals(appSettings.Theme, ThemeManager.ObsidianAmber, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
 
         foreach (var item in appSettings.CustomContextMenuItems)
@@ -201,6 +209,11 @@ public partial class SettingsDrawer : UserControl
             PersistStashAcrossRestarts = persistStash,
             AlwaysOnTop = AlwaysOnTopCheckBox.IsChecked == true,
             Theme = selectedTheme,
+            HotKeyModifiers = _hotKeyModifiers,
+            HotKeyVirtualKey = _hotKeyVirtualKey,
+            HotKeyDisplay = _hotKeyDisplay,
+            ActionCardOrder = current.ActionCardOrder,
+            ActionCardHeights = current.ActionCardHeights,
             CustomContextMenuItems = _customMenuItems.ToList()
         }))
         {
@@ -231,6 +244,47 @@ public partial class SettingsDrawer : UserControl
 
         SettingsSaved?.Invoke(this, EventArgs.Empty);
         CloseRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnHotKeyRecorderPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        e.Handled = true;
+        var key = e.Key == System.Windows.Input.Key.System ? e.SystemKey : e.Key;
+        if (key is System.Windows.Input.Key.Back or System.Windows.Input.Key.Delete)
+        {
+            _hotKeyModifiers = 0x0003;
+            _hotKeyVirtualKey = 0x20;
+            _hotKeyDisplay = "Ctrl+Alt+Space";
+            HotKeyRecorderBox.Text = _hotKeyDisplay;
+            return;
+        }
+
+        if (key is System.Windows.Input.Key.LeftCtrl or System.Windows.Input.Key.RightCtrl or
+            System.Windows.Input.Key.LeftAlt or System.Windows.Input.Key.RightAlt or
+            System.Windows.Input.Key.LeftShift or System.Windows.Input.Key.RightShift or
+            System.Windows.Input.Key.LWin or System.Windows.Input.Key.RWin)
+        {
+            return;
+        }
+
+        var mods = System.Windows.Input.Keyboard.Modifiers;
+        if (mods == System.Windows.Input.ModifierKeys.None) return;
+
+        uint modFlags = 0;
+        var parts = new List<string>();
+        if (mods.HasFlag(System.Windows.Input.ModifierKeys.Control)) { modFlags |= 0x0002; parts.Add("Ctrl"); }
+        if (mods.HasFlag(System.Windows.Input.ModifierKeys.Alt)) { modFlags |= 0x0001; parts.Add("Alt"); }
+        if (mods.HasFlag(System.Windows.Input.ModifierKeys.Shift)) { modFlags |= 0x0004; parts.Add("Shift"); }
+        if (mods.HasFlag(System.Windows.Input.ModifierKeys.Windows)) { modFlags |= 0x0008; parts.Add("Win"); }
+
+        uint vk = (uint)System.Windows.Input.KeyInterop.VirtualKeyFromKey(key);
+        if (vk == 0) return;
+
+        parts.Add(key.ToString());
+        _hotKeyModifiers = modFlags;
+        _hotKeyVirtualKey = vk;
+        _hotKeyDisplay = string.Join("+", parts);
+        HotKeyRecorderBox.Text = _hotKeyDisplay;
     }
 
     private void OnCloseDrawerClick(object sender, RoutedEventArgs e)

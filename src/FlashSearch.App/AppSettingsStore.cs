@@ -19,6 +19,9 @@ public sealed class AppUserSettings
     public bool PersistStashAcrossRestarts { get; set; } = true;
     public bool AlwaysOnTop { get; set; }
     public string Theme { get; set; } = "Midnight Slate";
+    public uint HotKeyModifiers { get; set; } = 0x0003; // ModControl (2) | ModAlt (1)
+    public uint HotKeyVirtualKey { get; set; } = 0x20; // VK_SPACE
+    public string HotKeyDisplay { get; set; } = "Ctrl+Alt+Space";
     public List<string> ActionCardOrder { get; set; } = new();
     public Dictionary<string, double> ActionCardHeights { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<CustomContextMenuItem> CustomContextMenuItems { get; set; } = new();
