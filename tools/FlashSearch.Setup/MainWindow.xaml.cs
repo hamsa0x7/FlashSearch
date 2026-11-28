@@ -32,7 +32,17 @@ public partial class MainWindow : Window
 
     private async void OnInstallClick(object sender, RoutedEventArgs e)
     {
-        var installDir = ResolveAppInstallDirectory(InstallPathBox.Text.Trim());
+        string installDir;
+        try
+        {
+            installDir = ResolveAppInstallDirectory(InstallPathBox.Text.Trim());
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or UnauthorizedAccessException)
+        {
+            StatusText.Text = $"Invalid install folder: {ex.Message}";
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(installDir))
         {
             StatusText.Text = "Please choose a valid install folder.";

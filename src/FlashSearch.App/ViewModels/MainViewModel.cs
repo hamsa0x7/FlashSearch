@@ -1168,7 +1168,8 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
             {
                 for (int i = 0; i < filteredItems.Length; i++)
                 {
-                    if (!string.Equals(Results[i].FullPath, filteredItems[i].FullPath, StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(Results[i].FullPath, filteredItems[i].FullPath, StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(Results[i].Name, filteredItems[i].Name, StringComparison.Ordinal))
                     {
                         isSameResultSet = false;
                         break;

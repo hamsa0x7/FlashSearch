@@ -621,6 +621,14 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                         _excludedPaths.Add(normalized);
                     }
                 }
+
+                foreach (var retained in _additionalRoots)
+                {
+                    if (!IsExcluded(retained) && !_indexedRoots.Contains(retained, StringComparer.OrdinalIgnoreCase))
+                    {
+                        _indexedRoots.Add(retained);
+                    }
+                }
             }
 
             if (_options.LoadPersistedRoots)

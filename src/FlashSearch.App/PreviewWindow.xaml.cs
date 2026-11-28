@@ -60,8 +60,11 @@ public partial class PreviewWindow : Window
                 }
                 catch (Exception exception) when (exception is NotSupportedException or IOException or InvalidOperationException)
                 {
-                    PreviewText.Text = ToHexPreview(bytes);
-                    PreviewStatus.Text = "Image decoder unavailable; showing a hexadecimal preview.";
+                    var hexSlice = bytes.Length > HexPreviewLimit ? bytes[..HexPreviewLimit] : bytes;
+                    PreviewText.Text = ToHexPreview(hexSlice);
+                    PreviewStatus.Text = bytes.Length > HexPreviewLimit
+                        ? "Image decoder unavailable; showing first 128 KB hexadecimal preview."
+                        : "Image decoder unavailable; showing a hexadecimal preview.";
                     return;
                 }
             }

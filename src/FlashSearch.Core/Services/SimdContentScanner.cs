@@ -189,7 +189,8 @@ public static class SimdContentScanner
         {
             ContentEncodingMode.Utf16Le => Encoding.Unicode,
             ContentEncodingMode.Utf16Be => Encoding.BigEndianUnicode,
-            _ => Encoding.Default
+            ContentEncodingMode.Ansi => GetAnsiEncoding(),
+            _ => Encoding.UTF8
         };
 
         ReadOnlySpan<byte> payload = haystack;
@@ -212,6 +213,13 @@ public static class SimdContentScanner
             ExtractSnippetFromString(decoded, idx, needleStr.Length, out lineNumber, out before, out matchText, out after);
         }
         return true;
+    }
+
+    private static Encoding GetAnsiEncoding()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        int codePage = System.Globalization.CultureInfo.CurrentCulture.TextInfo.ANSICodePage;
+        return codePage > 0 ? Encoding.GetEncoding(codePage) : Encoding.Default;
     }
 
     /// <summary>

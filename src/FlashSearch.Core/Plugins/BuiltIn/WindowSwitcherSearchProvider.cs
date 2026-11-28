@@ -34,72 +34,84 @@ public sealed class WindowSwitcherSearchProvider : ISearchProviderPlugin
             return Task.FromResult<IReadOnlyList<SearchResultItem>>(Array.Empty<SearchResultItem>());
         }
 
-        var windows = GetAltTabWindows();
-        if (windows.Count == 0)
+        return Task.Run<IReadOnlyList<SearchResultItem>>(() =>
         {
-            return Task.FromResult<IReadOnlyList<SearchResultItem>>(Array.Empty<SearchResultItem>());
-        }
-
-        string? processFilter = null;
-        string titleFilter = filterText;
-        int dotIdx = filterText.IndexOf('.');
-        if (dotIdx >= 0)
-        {
-            processFilter = filterText[..dotIdx].Trim();
-            titleFilter = filterText[(dotIdx + 1)..].Trim();
-            if (processFilter.Length == 0)
+            var windows = GetAltTabWindows(cancellationToken);
+            if (windows.Count == 0)
             {
-                // ".title" scopes to the currently active foreground window's process (Switcheroo convention)
-                IntPtr fg = GetForegroundWindow();
-                if (fg != IntPtr.Zero)
+                return Array.Empty<SearchResultItem>();
+            }
+
+            string? processFilter = null;
+            string titleFilter = filterText;
+            int dotIdx = filterText.IndexOf('.');
+            if (dotIdx >= 0)
+            {
+                processFilter = filterText[..dotIdx].Trim();
+                titleFilter = filterText[(dotIdx + 1)..].Trim();
+                if (processFilter.Length == 0)
                 {
-                    processFilter = GetProcessNameForWindow(fg);
+                    // ".title" scopes to the active external window's process (skipping FlashSearch itself).
+                    IntPtr fg = GetForegroundWindow();
+                    if (fg != IntPtr.Zero)
+                    {
+                        GetWindowThreadProcessId(fg, out uint fgPid);
+                        if (fgPid != (uint)Environment.ProcessId)
+                        {
+                            processFilter = GetProcessNameForWindow(fg);
+                        }
+                    }
+
+                    if (string.IsNullOrEmpty(processFilter))
+                    {
+                        processFilter = windows[0].ProcessName;
+                    }
                 }
             }
-        }
 
-        var results = new List<SearchResultItem>(Math.Min(windows.Count, 24));
-        foreach (var win in windows)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (processFilter is not null)
+            var results = new List<SearchResultItem>(Math.Min(windows.Count, 24));
+            foreach (var win in windows)
             {
-                if (!win.ProcessName.Contains(processFilter, StringComparison.OrdinalIgnoreCase))
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (processFilter is not null)
+                {
+                    if (!win.ProcessName.Contains(processFilter, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    if (titleFilter.Length > 0 &&
+                        !win.Title.Contains(titleFilter, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                }
+                else if (titleFilter.Length > 0 &&
+                         !win.Title.Contains(titleFilter, StringComparison.OrdinalIgnoreCase) &&
+                         !win.ProcessName.Contains(titleFilter, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
-                if (titleFilter.Length > 0 &&
-                    !win.Title.Contains(titleFilter, StringComparison.OrdinalIgnoreCase))
+
+                results.Add(new SearchResultItem
                 {
-                    continue;
+                    Name = win.Title,
+                    FullPath = $"{WindowUriPrefix}0x{win.Hwnd.ToInt64():X}",
+                    DirectoryPath = win.ProcessName,
+                    Extension = ".exe",
+                    Category = FileCategory.Other,
+                    BadgeText = "WIN",
+                    BadgeBrush = "#0EA5E9"
+                });
+
+                if (results.Count >= 24)
+                {
+                    break;
                 }
             }
-            else if (titleFilter.Length > 0 &&
-                     !win.Title.Contains(titleFilter, StringComparison.OrdinalIgnoreCase) &&
-                     !win.ProcessName.Contains(titleFilter, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
 
-            results.Add(new SearchResultItem
-            {
-                Name = win.Title,
-                FullPath = $"{WindowUriPrefix}0x{win.Hwnd.ToInt64():X}",
-                DirectoryPath = win.ProcessName,
-                Extension = ".exe",
-                Category = FileCategory.Other,
-                BadgeText = "WIN",
-                BadgeBrush = "#0EA5E9"
-            });
-
-            if (results.Count >= 24)
-            {
-                break;
-            }
-        }
-
-        return Task.FromResult<IReadOnlyList<SearchResultItem>>(results);
+            return results;
+        }, cancellationToken);
     }
 
     public static bool TryExtractWindowFilter(string rawQuery, out string filterText)
@@ -153,7 +165,7 @@ public sealed class WindowSwitcherSearchProvider : ISearchProviderPlugin
 
     internal sealed record AltTabWindowInfo(IntPtr Hwnd, string Title, string ProcessName);
 
-    internal static List<AltTabWindowInfo> GetAltTabWindows()
+    internal static List<AltTabWindowInfo> GetAltTabWindows(CancellationToken cancellationToken = default)
     {
         var list = new List<AltTabWindowInfo>();
         IntPtr foreground = GetForegroundWindow();
@@ -161,6 +173,7 @@ public sealed class WindowSwitcherSearchProvider : ISearchProviderPlugin
 
         EnumWindows((hwnd, _) =>
         {
+            if (cancellationToken.IsCancellationRequested) return false;
             GetWindowThreadProcessId(hwnd, out uint pid);
             if (pid == currentPid) return true;
             if (!IsAltTabWindow(hwnd)) return true;
@@ -172,6 +185,8 @@ public sealed class WindowSwitcherSearchProvider : ISearchProviderPlugin
             list.Add(new AltTabWindowInfo(hwnd, title, processName));
             return true;
         }, IntPtr.Zero);
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         // Demote the currently active foreground window to the end so the previous window is pre-selected
         if (foreground != IntPtr.Zero && list.Count > 1)
@@ -241,7 +256,7 @@ public sealed class WindowSwitcherSearchProvider : ISearchProviderPlugin
                 return hwndWalk;
             }
         }
-        return hwndWalk;
+        return IsWindowVisible(hwndWalk) ? hwndWalk : hwnd;
     }
 
     private static string GetEffectiveProcessName(IntPtr hwnd, uint pid)

@@ -39,6 +39,7 @@ public static class DuplicateFinderService
         long minFileSizeBytes,
         CancellationToken cancellationToken)
     {
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var sizeBuckets = new Dictionary<long, List<string>>();
         foreach (string path in candidatePaths)
         {
@@ -47,7 +48,10 @@ public static class DuplicateFinderService
 
             try
             {
-                var info = new FileInfo(path);
+                string fullPath = Path.GetFullPath(path);
+                if (!seenPaths.Add(fullPath)) continue;
+
+                var info = new FileInfo(fullPath);
                 if (!info.Exists || info.Length < minFileSizeBytes) continue;
                 if ((info.Attributes & FileAttributes.ReparsePoint) != 0) continue;
 
@@ -56,10 +60,11 @@ public static class DuplicateFinderService
                     bucket = [];
                     sizeBuckets[info.Length] = bucket;
                 }
-                bucket.Add(path);
+                bucket.Add(fullPath);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+            catch (ArgumentException) { }
         }
 
         var groups = new List<DuplicateGroup>();
@@ -93,7 +98,7 @@ public static class DuplicateFinderService
                 var fullBuckets = new ConcurrentDictionary<ulong, ConcurrentBag<string>>();
                 Parallel.ForEach(quickGroup, parallelOptions, path =>
                 {
-                    if (TryComputeFullFnv1a64(path, out ulong fullHash))
+                    if (TryComputeFullFnv1a64(path, cancellationToken, out ulong fullHash))
                     {
                         fullBuckets.GetOrAdd(fullHash, _ => []).Add(path);
                     }
@@ -116,7 +121,7 @@ public static class DuplicateFinderService
                         {
                             if (visited[j]) continue;
                             cancellationToken.ThrowIfCancellationRequested();
-                            if (AreFilesByteEqual(items[i], items[j]))
+                            if (AreFilesByteEqual(items[i], items[j], size, cancellationToken))
                             {
                                 visited[j] = true;
                                 verified.Add(items[j]);
@@ -171,7 +176,7 @@ public static class DuplicateFinderService
         catch (UnauthorizedAccessException) { return false; }
     }
 
-    private static bool TryComputeFullFnv1a64(string path, out ulong hash)
+    private static bool TryComputeFullFnv1a64(string path, CancellationToken cancellationToken, out ulong hash)
     {
         hash = FnvOffsetBasis;
         try
@@ -181,6 +186,7 @@ public static class DuplicateFinderService
             int read;
             while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 hash = HashBytes(hash, buffer.AsSpan(0, read));
             }
             return true;
@@ -189,18 +195,19 @@ public static class DuplicateFinderService
         catch (UnauthorizedAccessException) { return false; }
     }
 
-    private static bool AreFilesByteEqual(string pathA, string pathB)
+    private static bool AreFilesByteEqual(string pathA, string pathB, long expectedSize, CancellationToken cancellationToken)
     {
         try
         {
             using var fsA = new FileStream(pathA, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var fsB = new FileStream(pathB, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (fsA.Length != fsB.Length) return false;
+            if (fsA.Length != expectedSize || fsB.Length != expectedSize) return false;
 
             byte[] bufA = new byte[FullChunkSize];
             byte[] bufB = new byte[FullChunkSize];
             while (true)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 int readA = fsA.Read(bufA, 0, bufA.Length);
                 int readB = fsB.Read(bufB, 0, bufB.Length);
                 if (readA != readB) return false;

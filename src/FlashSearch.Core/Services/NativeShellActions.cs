@@ -15,32 +15,16 @@ public static class NativeShellActions
     {
         if (hwnd == IntPtr.Zero) return;
 
-        IntPtr foreground = GetForegroundWindow();
-        if (foreground == hwnd) return;
-
-        uint currentThread = GetCurrentThreadId();
-        uint foregroundThread = foreground != IntPtr.Zero
-            ? GetWindowThreadProcessId(foreground, out _)
-            : 0;
-
-        bool attached = false;
-        try
+        if (IsIconic(hwnd))
         {
-            if (foregroundThread != 0 && foregroundThread != currentThread)
-            {
-                attached = AttachThreadInput(currentThread, foregroundThread, true);
-            }
-
-            SetForegroundWindow(hwnd);
+            ShowWindow(hwnd, SwRestore);
+        }
+        else
+        {
             ShowWindow(hwnd, SwShow);
         }
-        finally
-        {
-            if (attached)
-            {
-                AttachThreadInput(currentThread, foregroundThread, false);
-            }
-        }
+
+        _ = SetForegroundWindow(hwnd);
     }
 
     public static bool OpenFolderAndSelectFile(string fullPath)
@@ -101,22 +85,14 @@ public static class NativeShellActions
     }
 
     private const int SwShow = 5;
+    private const int SwRestore = 9;
     private const uint SeeMaskInvokeIdList = 0x0000000C;
     private const int OaifAllowRegistration = 0x00000001;
     private const int OaifExec = 0x00000004;
 
     [DllImport("user32.dll")]
-    private static extern IntPtr GetForegroundWindow();
-
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-
-    [DllImport("kernel32.dll")]
-    private static extern uint GetCurrentThreadId();
-
-    [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, [MarshalAs(UnmanagedType.Bool)] bool fAttach);
+    private static extern bool IsIconic(IntPtr hWnd);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

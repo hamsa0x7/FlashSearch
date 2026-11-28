@@ -489,7 +489,8 @@ public unsafe sealed class SearchArena : IDisposable
         Span<byte> upperNameBuffer,
         CancellationToken cancellationToken)
     {
-        var results = new List<SearchResultItem>(Math.Min(maxResults, 128));
+        string normalizedQuery = string.Join(' ', terms);
+        var scored = new List<(uint Id, SearchRecord Record, int Score)>(Math.Min(maxResults * 2, 256));
         var queryTerms = Array.ConvertAll(terms, term => Encoding.UTF8.GetBytes(term));
         var filterBits = new HashSet<int>();
         foreach (var term in queryTerms.OrderByDescending(term => term.Length))
@@ -498,7 +499,6 @@ public unsafe sealed class SearchArena : IDisposable
                 filterBits.Add(NameFilterBit(term, offset));
         }
         var requiredBits = filterBits.ToArray();
-
         int count = _recordCount;
         ulong queryCharMask = ComputeQueryCharMask(queryTerms);
         ulong candidateBlocks = ulong.MaxValue;
@@ -532,14 +532,30 @@ public unsafe sealed class SearchArena : IDisposable
 
             if (VerifyRecordMatches(record, terms, caseInvariantTerms, asciiFoldedTerms, upperNameBuffer))
             {
-                results.Add(MaterializeItem((uint)i, record));
-                if (results.Count >= maxResults)
-                {
-                    break;
-                }
+                var nameSpan = new ReadOnlySpan<byte>(_nameHeap + record.NameOffset, record.NameLen);
+                string rawName = Encoding.UTF8.GetString(nameSpan);
+                string normName = SearchTextNormalizer.Normalize(rawName);
+                int score = SmithWatermanScorer.ScoreCandidate(
+                    rawName,
+                    normName,
+                    normName,
+                    normalizedQuery,
+                    terms,
+                    pathDepth: 0,
+                    launchCount: 0,
+                    isDirectory: record.IsDirectory);
+                scored.Add(((uint)i, record, score));
             }
         }
 
+        scored.Sort(static (a, b) => b.Score.CompareTo(a.Score));
+        int take = Math.Min(maxResults, scored.Count);
+        var results = new List<SearchResultItem>(take);
+        for (int i = 0; i < take; i++)
+        {
+            var entry = scored[i];
+            results.Add(MaterializeItem(entry.Id, entry.Record));
+        }
         return results;
     }
 
