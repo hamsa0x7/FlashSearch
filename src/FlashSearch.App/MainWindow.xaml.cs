@@ -570,13 +570,28 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void OnActionCardDragOver(object sender, DragEventArgs e)
     {
         if (TryHandleActionCardDragOver(e)) return;
+        if (ReferenceEquals(sender, CardShare) && e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            e.Effects = DragDropEffects.Copy;
+            e.Handled = true;
+            return;
+        }
         e.Effects = DragDropEffects.None;
         e.Handled = true;
     }
 
     private void OnActionCardDrop(object sender, DragEventArgs e)
     {
-        TryHandleActionCardDrop(sender, e);
+        if (TryHandleActionCardDrop(sender, e)) return;
+        if (ReferenceEquals(sender, CardShare) && e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
+        {
+            var validPaths = files.Where(PathExists).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (validPaths.Length > 0)
+            {
+                SharePaths(validPaths);
+            }
+            e.Handled = true;
+        }
     }
 
     private bool TryHandleActionCardDragOver(DragEventArgs e)
@@ -1045,6 +1060,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         var paths = selectedItems.Select(item => item.FullPath).ToArray();
+        SharePaths(paths);
+    }
+
+    private void SharePaths(string[] paths)
+    {
         var owner = new WindowInteropHelper(this).Handle;
         if (paths.Select(Path.GetDirectoryName).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
         {
@@ -1283,6 +1303,21 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         var item = _stashItemDragCandidate;
         _stashItemDragCandidate = null;
+        var parentList = FindParent<ListBox>((DependencyObject)sender);
+        if (parentList is not null && parentList.SelectedItems.Contains(item) && parentList.SelectedItems.Count > 1)
+        {
+            var selectedPaths = parentList.SelectedItems.OfType<StashedItem>()
+                .Select(s => s.FullPath)
+                .Where(PathExists)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (selectedPaths.Length > 0)
+            {
+                StartFileDrag(selectedPaths, (DependencyObject)sender);
+                return;
+            }
+        }
+
         if (PathExists(item.FullPath))
         {
             StartFileDrag(new[] { item.FullPath }, (DependencyObject)sender);
@@ -1302,6 +1337,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         if (TryHandleActionCardDragOver(e)) return;
         e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
     }
 
     private async void OnUploadDrop(object sender, DragEventArgs e)
@@ -1606,6 +1642,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         if (TryHandleActionCardDragOver(e)) return;
         e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
     }
 
     private async void OnArchiveDrop(object sender, DragEventArgs e)
