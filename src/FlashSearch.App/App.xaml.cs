@@ -103,6 +103,7 @@ public partial class App : Application
         try
         {
             ApplicationThemeManager.Apply(ApplicationTheme.Dark);
+            ThemeManager.ApplyTheme(AppSettingsStore.Current.Theme);
             Log("Theme applied");
         }
         catch (Exception ex)

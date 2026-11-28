@@ -234,6 +234,21 @@
                     <StackPanel x:Name="GeneralPanel" Visibility="Collapsed">
                         <Border Background="#152033" BorderBrush="#2B3E58" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,12">
                             <StackPanel>
+                                <TextBlock Text="Appearance Theme" FontSize="12.5" FontWeight="SemiBold" Foreground="#FFFFFF" />
+                                <TextBlock Text="Switch between Midnight Slate and Obsidian Amber."
+                                           FontSize="11" Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,3,0,10" />
+                                <ComboBox x:Name="ThemeComboBox"
+                                          AutomationProperties.Name="Appearance theme"
+                                          Background="#0B1220" Foreground="#F8FAFC" BorderBrush="#2B3E58"
+                                          FontSize="12" Padding="8,5">
+                                    <ComboBoxItem Content="Midnight Slate" />
+                                    <ComboBoxItem Content="Obsidian Amber" />
+                                </ComboBox>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Background="#152033" BorderBrush="#2B3E58" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,12">
+                            <StackPanel>
                                 <TextBlock Text="Window Behavior" FontSize="12.5" FontWeight="SemiBold" Foreground="#FFFFFF" />
                                 <TextBlock Text="Keep the FlashSearch window pinned above other windows."
                                            FontSize="11" Foreground="#94A3B8" TextWrapping="Wrap" Margin="0,3,0,10" />

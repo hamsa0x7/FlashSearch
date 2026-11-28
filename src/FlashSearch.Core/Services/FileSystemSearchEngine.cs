@@ -621,8 +621,14 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
         await _indexLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            string[] previousExcluded;
+            string[] previousRoots;
+            var reactivatedRoots = new List<string>();
             lock (_sync)
             {
+                previousExcluded = _excludedPaths.ToArray();
+                previousRoots = _indexedRoots.ToArray();
+
                 _excludedPaths.Clear();
                 foreach (var raw in paths)
                 {
@@ -655,13 +661,33 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                     if (!IsExcluded(retained) && !_indexedRoots.Contains(retained, StringComparer.OrdinalIgnoreCase))
                     {
                         _indexedRoots.Add(retained);
+                        reactivatedRoots.Add(retained);
                     }
                 }
             }
 
             if (_options.LoadPersistedRoots)
             {
-                SaveAdditionalRoots();
+                string? saveError = SaveAdditionalRoots();
+                if (saveError is not null)
+                {
+                    lock (_sync)
+                    {
+                        _excludedPaths.Clear();
+                        _excludedPaths.AddRange(previousExcluded);
+                        _indexedRoots.Clear();
+                        _indexedRoots.AddRange(previousRoots);
+                    }
+                    throw new IOException($"Could not save exclusion policy; previous policy remains active: {saveError}");
+                }
+            }
+
+            if (_options.EnableWatchers)
+            {
+                foreach (var root in reactivatedRoots)
+                {
+                    StartWatcher(root);
+                }
             }
 
             await RebuildArenaFromRootsAsync(cancellationToken).ConfigureAwait(false);

@@ -18,6 +18,7 @@ public sealed class AppUserSettings
     public bool IsAiFeaturesEnabled { get; set; }
     public bool PersistStashAcrossRestarts { get; set; } = true;
     public bool AlwaysOnTop { get; set; }
+    public string Theme { get; set; } = "Midnight Slate";
     public List<string> ActionCardOrder { get; set; } = new();
     public Dictionary<string, double> ActionCardHeights { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<CustomContextMenuItem> CustomContextMenuItems { get; set; } = new();

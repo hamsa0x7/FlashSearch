@@ -50,6 +50,20 @@ public partial class MainWindow : Window
         }
         InstallPathBox.Text = installDir;
 
+        using var setupMutex = new System.Threading.Mutex(false, @"Local\FlashSearch.Setup.Mutex", out bool createdNew);
+        if (!createdNew)
+        {
+            try
+            {
+                if (!setupMutex.WaitOne(0))
+                {
+                    StatusText.Text = "Another FlashSearch Setup instance is already running.";
+                    return;
+                }
+            }
+            catch (System.Threading.AbandonedMutexException) { }
+        }
+
         _isInstalling = true;
         InstallButton.IsEnabled = false;
         InstallProgress.Visibility = Visibility.Visible;
@@ -90,7 +104,17 @@ public partial class MainWindow : Window
             var exePath = Path.Combine(installDir, "FlashSearch.exe");
             if (launchAfter && File.Exists(exePath))
             {
-                Process.Start(new ProcessStartInfo { FileName = exePath, UseShellExecute = true });
+                try
+                {
+                    Process.Start(new ProcessStartInfo { FileName = exePath, UseShellExecute = true });
+                }
+                catch (Exception launchEx)
+                {
+                    System.Diagnostics.Trace.TraceWarning($"Post-install launch failed: {launchEx.Message}");
+                    MessageBox.Show(this,
+                        $"FlashSearch was installed, but could not be launched automatically:\n{launchEx.Message}",
+                        "FlashSearch Setup", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
             }
 
             Close();
@@ -117,48 +141,108 @@ public partial class MainWindow : Window
 
     private static void PerformInstall(string installDir, bool createStartMenu, bool createDesktop)
     {
-        Directory.CreateDirectory(installDir);
+        string stagingDir = Path.Combine(Path.GetTempPath(), $"FlashSearch_Stage_{Guid.NewGuid():N}");
+        var installedFiles = new List<string>();
+        var createdShortcuts = new List<string>();
 
-        using var payloadStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("FlashSearch.Payload.zip")
-            ?? throw new InvalidOperationException("Embedded payload not found.");
-        using var archive = new ZipArchive(payloadStream, ZipArchiveMode.Read);
-        archive.ExtractToDirectory(installDir, overwriteFiles: true);
-
-        var exePath = Path.Combine(installDir, "FlashSearch.exe");
-        if (createStartMenu)
+        try
         {
-            var startMenuDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.Programs), "FlashSearch");
-            Directory.CreateDirectory(startMenuDir);
-            CreateShortcut(Path.Combine(startMenuDir, "FlashSearch.lnk"), exePath, installDir);
-        }
+            Directory.CreateDirectory(stagingDir);
 
-        if (createDesktop)
+            using var payloadStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("FlashSearch.Payload.zip")
+                ?? throw new InvalidOperationException("Embedded payload not found.");
+            using var archive = new ZipArchive(payloadStream, ZipArchiveMode.Read);
+            archive.ExtractToDirectory(stagingDir, overwriteFiles: true);
+
+            string stagedExe = Path.Combine(stagingDir, "FlashSearch.exe");
+            if (!File.Exists(stagedExe))
+            {
+                throw new InvalidOperationException("Staged payload validation failed: FlashSearch.exe is missing.");
+            }
+
+            Directory.CreateDirectory(installDir);
+            foreach (string stagedFile in Directory.EnumerateFiles(stagingDir, "*", SearchOption.AllDirectories))
+            {
+                string relative = Path.GetRelativePath(stagingDir, stagedFile);
+                string destFile = Path.Combine(installDir, relative);
+                string? destDir = Path.GetDirectoryName(destFile);
+                if (!string.IsNullOrEmpty(destDir))
+                {
+                    Directory.CreateDirectory(destDir);
+                }
+                File.Copy(stagedFile, destFile, overwrite: true);
+                installedFiles.Add(destFile);
+            }
+
+            var exePath = Path.Combine(installDir, "FlashSearch.exe");
+            if (createStartMenu)
+            {
+                var startMenuDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.Programs), "FlashSearch");
+                Directory.CreateDirectory(startMenuDir);
+                string startLnk = Path.Combine(startMenuDir, "FlashSearch.lnk");
+                CreateShortcut(startLnk, exePath, installDir);
+                createdShortcuts.Add(startLnk);
+            }
+
+            if (createDesktop)
+            {
+                var desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                string desktopLnk = Path.Combine(desktopDir, "FlashSearch.lnk");
+                CreateShortcut(desktopLnk, exePath, installDir);
+                createdShortcuts.Add(desktopLnk);
+            }
+
+            var manifestPath = Path.Combine(installDir, "install-manifest.txt");
+            var uninstallCmd = Path.Combine(installDir, "Uninstall.cmd");
+            installedFiles.Add(manifestPath);
+            installedFiles.Add(uninstallCmd);
+
+            File.WriteAllLines(manifestPath, installedFiles.Concat(createdShortcuts));
+
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("@echo off");
+            sb.AppendLine("taskkill /F /IM FlashSearch.exe >nul 2>&1");
+            sb.AppendLine("timeout /t 1 /nobreak >nul");
+            foreach (string sc in createdShortcuts)
+            {
+                sb.AppendLine($"if exist \"{sc}\" del /F /Q \"{sc}\"");
+            }
+            foreach (string file in installedFiles)
+            {
+                if (!string.Equals(file, uninstallCmd, StringComparison.OrdinalIgnoreCase))
+                {
+                    sb.AppendLine($"if exist \"{file}\" del /F /Q \"{file}\"");
+                }
+            }
+            sb.AppendLine("reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FlashSearch\" /f >nul 2>&1");
+            sb.AppendLine($"start /b \"\" cmd /c \"timeout /t 1 /nobreak >nul & del /F /Q \"{uninstallCmd}\" & rmdir \"{installDir}\" >nul 2>&1\"");
+            File.WriteAllText(uninstallCmd, sb.ToString());
+
+            using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\FlashSearch");
+            key.SetValue("DisplayName", "FlashSearch");
+            key.SetValue("DisplayVersion", "1.0.0");
+            key.SetValue("Publisher", "FlashSearch");
+            key.SetValue("InstallLocation", installDir);
+            key.SetValue("DisplayIcon", exePath);
+            key.SetValue("UninstallString", $"cmd.exe /c \"{uninstallCmd}\"");
+            key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+            key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+        }
+        finally
         {
-            var desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-            CreateShortcut(Path.Combine(desktopDir, "FlashSearch.lnk"), exePath, installDir);
+            try
+            {
+                if (Directory.Exists(stagingDir))
+                {
+                    Directory.Delete(stagingDir, recursive: true);
+                }
+            }
+            catch (IOException ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"Failed to clean staging dir '{stagingDir}': {ex.Message}");
+            }
         }
-
-        var uninstallCmd = Path.Combine(installDir, "Uninstall.cmd");
-        var startMenuFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "FlashSearch");
-        var desktopShortcut = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "FlashSearch.lnk");
-        File.WriteAllText(uninstallCmd,
-            $"@echo off\r\n" +
-            $"taskkill /F /IM FlashSearch.exe >nul 2>&1\r\n" +
-            $"if exist \"{startMenuFolder}\" rmdir /S /Q \"{startMenuFolder}\"\r\n" +
-            $"if exist \"{desktopShortcut}\" del /F /Q \"{desktopShortcut}\"\r\n" +
-            $"reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FlashSearch\" /f >nul 2>&1\r\n" +
-            $"start /b \"\" cmd /c \"timeout /t 1 /nobreak >nul & rmdir /S /Q \"{installDir}\"\"\r\n");
-
-        using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\FlashSearch");
-        key.SetValue("DisplayName", "FlashSearch");
-        key.SetValue("DisplayVersion", "1.0.0");
-        key.SetValue("Publisher", "FlashSearch");
-        key.SetValue("InstallLocation", installDir);
-        key.SetValue("DisplayIcon", exePath);
-        key.SetValue("UninstallString", $"cmd.exe /c \"{uninstallCmd}\"");
-        key.SetValue("NoModify", 1, RegistryValueKind.DWord);
-        key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
     }
 
     private static void CreateShortcut(string shortcutPath, string targetPath, string workingDir)

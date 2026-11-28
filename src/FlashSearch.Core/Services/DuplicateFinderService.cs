@@ -206,14 +206,16 @@ public static class DuplicateFinderService
 
             byte[] bufA = new byte[FullChunkSize];
             byte[] bufB = new byte[FullChunkSize];
+            long totalRead = 0;
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 int readA = fsA.Read(bufA, 0, bufA.Length);
                 int readB = fsB.Read(bufB, 0, bufB.Length);
                 if (readA != readB) return false;
-                if (readA == 0) return true;
+                if (readA == 0) return totalRead == expectedSize;
                 if (!bufA.AsSpan(0, readA).SequenceEqual(bufB.AsSpan(0, readB))) return false;
+                totalRead += readA;
             }
         }
         catch (IOException) { return false; }

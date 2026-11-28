@@ -47,6 +47,7 @@ public partial class SettingsDrawer : UserControl
         UseNativeShellMenuCheckBox.IsChecked = appSettings.UseNativeShellContextMenu;
         PersistStashCheckBox.IsChecked = appSettings.PersistStashAcrossRestarts;
         AlwaysOnTopCheckBox.IsChecked = appSettings.AlwaysOnTop;
+        ThemeComboBox.SelectedIndex = string.Equals(appSettings.Theme, ThemeManager.ObsidianAmber, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
 
         foreach (var item in appSettings.CustomContextMenuItems)
         {
@@ -192,18 +193,22 @@ public partial class SettingsDrawer : UserControl
     {
         var current = AppSettingsStore.Current;
         bool persistStash = PersistStashCheckBox.IsChecked == true;
+        var selectedTheme = (ThemeComboBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? ThemeManager.MidnightSlate;
         if (!AppSettingsStore.Save(new AppUserSettings
         {
             UseNativeShellContextMenu = UseNativeShellMenuCheckBox.IsChecked == true,
             IsAiFeaturesEnabled = current.IsAiFeaturesEnabled,
             PersistStashAcrossRestarts = persistStash,
             AlwaysOnTop = AlwaysOnTopCheckBox.IsChecked == true,
+            Theme = selectedTheme,
             CustomContextMenuItems = _customMenuItems.ToList()
         }))
         {
             StatusLabel.Text = "Could not save settings to disk.";
             return;
         }
+
+        ThemeManager.ApplyTheme(selectedTheme);
 
         if (!persistStash)
         {
