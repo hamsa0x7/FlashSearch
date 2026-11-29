@@ -198,7 +198,7 @@ public static class SimdContentScanner
         {
             ContentEncodingMode.Utf16Le => Encoding.Unicode.GetString(slice),
             ContentEncodingMode.Utf16Be => Encoding.BigEndianUnicode.GetString(slice),
-            ContentEncodingMode.Ansi => Encoding.Latin1.GetString(slice),
+            ContentEncodingMode.Ansi => GetAnsiEncoding().GetString(slice),
             _ => Encoding.UTF8.GetString(slice)
         };
     }
