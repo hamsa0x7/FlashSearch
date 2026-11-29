@@ -8,7 +8,7 @@ directory-walk fallback and query implementation on every machine.
 From the repository root, run:
 
 ```powershell
-dotnet run --project tools/FlashSearch.Benchmarks/FlashSearch.Benchmarks.csproj -- --files 10000
+dotnet run -c Release -f net10.0-windows --project tools/FlashSearch.Benchmarks/FlashSearch.Benchmarks.csproj -- --files 10000
 ```
 
 Pass `--windows-search` to include the Windows Search provider. The report marks

@@ -56,10 +56,11 @@ public static class HighlightTextBehavior
         var terms = ExtractHighlightTerms(rawQuery);
         if (terms.Length == 0)
         {
-            if (textBlock.Text != text || textBlock.Inlines.Count > 1)
+            if (textBlock.Inlines.Count > 0)
             {
-                textBlock.Text = text;
+                textBlock.Inlines.Clear();
             }
+            textBlock.Text = text;
             return;
         }
 
@@ -78,10 +79,11 @@ public static class HighlightTextBehavior
 
         if (intervals.Count == 0)
         {
-            if (textBlock.Text != text || textBlock.Inlines.Count > 1)
+            if (textBlock.Inlines.Count > 0)
             {
-                textBlock.Text = text;
+                textBlock.Inlines.Clear();
             }
+            textBlock.Text = text;
             return;
         }
 

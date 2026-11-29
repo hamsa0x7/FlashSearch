@@ -85,10 +85,20 @@ public sealed class AclSecurityChecker
         }
     }
 
+    private const FileAttributes CloudRecallOnOpen = (FileAttributes)0x00040000;
+    private const FileAttributes CloudRecallOnDataAccess = (FileAttributes)0x00400000;
+
     private static bool TestFileAccess(string filePath)
     {
         try
         {
+            var attrs = File.GetAttributes(filePath);
+            if ((attrs & (CloudRecallOnOpen | CloudRecallOnDataAccess | FileAttributes.Offline)) != 0)
+            {
+                // Do not open cloud-dehydrated placeholders; parent directory access already passed.
+                return true;
+            }
+
             using var fs = new FileStream(
                 filePath,
                 FileMode.Open,

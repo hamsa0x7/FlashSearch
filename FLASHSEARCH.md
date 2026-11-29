@@ -39,10 +39,10 @@ From the repository root on Windows with the required .NET SDK and desktop workl
 
 ```powershell
 dotnet build FlashSearch.slnx
-dotnet run --project src/FlashSearch.App/FlashSearch.App.csproj
+dotnet run -f net10.0-windows10.0.19041.0 --project src/FlashSearch.App/FlashSearch.App.csproj
 dotnet test tests/FlashSearch.Tests/FlashSearch.Tests.csproj
 dotnet test tests/FlashSearch.UITests/FlashSearch.UITests.csproj
-dotnet publish src/FlashSearch.App/FlashSearch.App.csproj -c Release -r win-x64 --self-contained true
+dotnet publish src/FlashSearch.App/FlashSearch.App.csproj -f net10.0-windows10.0.19041.0 -c Release -r win-x64 --self-contained true
 ```
 
 Run UI automation in an interactive Windows session. The publish command produces app output for packaging. Package signing, installer integration and lifecycle testing have their own gates. The source-level application identifier remains `FlashSearch`.
@@ -113,10 +113,10 @@ Earlier notes reported 18, 33 and then 44 core tests passing at different revisi
 ### Reproducing measurements
 
 ```powershell
-dotnet run -c Release --project tools/FlashSearch.Benchmarks/FlashSearch.Benchmarks.csproj -- --files 10000
-dotnet run -c Release --project tools/FlashSearch.Benchmarks/FlashSearch.Benchmarks.csproj -- --files 1000 --content
-dotnet run -c Release --project tools/FlashSearch.Benchmarks/FlashSearch.Benchmarks.csproj -- --files 10000 --filesystem-checks
-dotnet run -c Release --project tools/FlashSearch.Benchmarks/FlashSearch.Benchmarks.csproj -- --files 2000000 --snapshot
+dotnet run -c Release -f net10.0-windows --project tools/FlashSearch.Benchmarks/FlashSearch.Benchmarks.csproj -- --files 10000
+dotnet run -c Release -f net10.0-windows --project tools/FlashSearch.Benchmarks/FlashSearch.Benchmarks.csproj -- --files 1000 --content
+dotnet run -c Release -f net10.0-windows --project tools/FlashSearch.Benchmarks/FlashSearch.Benchmarks.csproj -- --files 10000 --filesystem-checks
+dotnet run -c Release -f net10.0-windows --project tools/FlashSearch.Benchmarks/FlashSearch.Benchmarks.csproj -- --files 2000000 --snapshot
 ```
 
 Use `--dataset <path>` with the known `--files` count to reuse a fixture. Measure `--windows-search` separately. Use `--mft` on a scoped NTFS fixture and inspect `MftRequested` and `DirectoryWalkObserved` before assigning credit. Use `--worker FlashSearch-Portable/FlashSearch.exe` to measure handshake and successful archive separately. The harness retains results under `.benchmarks` and defaults to 12 warm-query samples. Large fixture generation uses substantial disk space and time. [Harness](tools/FlashSearch.Benchmarks/Program.cs)

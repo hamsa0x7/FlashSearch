@@ -1955,7 +1955,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private async void OnWindowKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.P && Keyboard.Modifiers == ModifierKeys.Alt && ViewModel.SelectedResult is { } selectedForPreview)
+        if ((e.Key == Key.P || (e.Key == Key.System && e.SystemKey == Key.P)) &&
+            Keyboard.Modifiers == ModifierKeys.Alt &&
+            ViewModel.SelectedResult is { } selectedForPreview)
         {
             if (!FilePreviewerAdapter.TryPreviewExternal(selectedForPreview.FullPath))
             {

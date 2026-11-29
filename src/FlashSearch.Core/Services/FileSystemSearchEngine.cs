@@ -542,7 +542,7 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                         }
                     }
                 }
-                if (isAdditionalRoot)
+                if (isAdditionalRoot && _options.LoadPersistedRoots)
                 {
                     var saveError = SaveAdditionalRoots();
                     string? watcherError;
@@ -895,16 +895,25 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
 
         if (activeVolumes.Length > 0)
         {
+            bool isFilterOnly = string.IsNullOrWhiteSpace(effectiveQuery.RawQuery) && parsed.HasPostFilters;
+            int arenaBudget = parsed.SortMode == QuerySortMode.Relevance && !isFilterOnly
+                ? effectiveQuery.MaxResults
+                : Math.Max(effectiveQuery.MaxResults * 4, 2_000);
+
             if (activeVolumes.Length == 1)
             {
-                arenaItems = activeVolumes[0].Arena.Query(effectiveQuery.RawQuery, effectiveQuery.Category, effectiveQuery.MaxResults, cancellationToken);
+                arenaItems = isFilterOnly
+                    ? activeVolumes[0].Arena.QueryUnfiltered(effectiveQuery.Category, arenaBudget, cancellationToken)
+                    : activeVolumes[0].Arena.Query(effectiveQuery.RawQuery, effectiveQuery.Category, arenaBudget, cancellationToken);
             }
             else
             {
-                var merged = new List<SearchResultItem>(effectiveQuery.MaxResults * activeVolumes.Length);
+                var merged = new List<SearchResultItem>(arenaBudget * activeVolumes.Length);
                 foreach (var vol in activeVolumes)
                 {
-                    merged.AddRange(vol.Arena.Query(effectiveQuery.RawQuery, effectiveQuery.Category, effectiveQuery.MaxResults, cancellationToken));
+                    merged.AddRange(isFilterOnly
+                        ? vol.Arena.QueryUnfiltered(effectiveQuery.Category, arenaBudget, cancellationToken)
+                        : vol.Arena.Query(effectiveQuery.RawQuery, effectiveQuery.Category, arenaBudget, cancellationToken));
                 }
                 arenaItems = merged;
             }
@@ -924,6 +933,7 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
             var anySnapshotMatches = activeVolumes.Any(v => v.CheckSnapshotMatches);
             if (_options.UseWindowsSearch && arenaItems.Count >= query.MaxResults &&
                 !anySnapshotMatches && _launchCounts.Count == 0 &&
+                parsed.SortMode == QuerySortMode.Relevance &&
                 arenaItems.All(item => !item.MetadataDeferred && _aclChecker.CanCurrentUserAccess(item.FullPath) &&
                                        !IsExcluded(item.FullPath)) &&
                 HasFullUniqueResultPage(arenaItems, query.MaxResults))
@@ -1056,6 +1066,10 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
             seenPaths.Add(calcResult.FullPath);
         }
 
+        int collectLimit = parsed.SortMode == QuerySortMode.Relevance
+            ? query.MaxResults
+            : Math.Max(query.MaxResults * 4, 2_000);
+
         foreach (var item in indexedItems.Concat(localItems))
         {
             if (!_aclChecker.CanCurrentUserAccess(item.FullPath) || IsExcluded(item.FullPath))
@@ -1066,7 +1080,7 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
             if (seenPaths.Add(item.FullPath))
             {
                 results.Add(item);
-                if (results.Count >= query.MaxResults)
+                if (results.Count >= collectLimit)
                 {
                     break;
                 }
@@ -1083,10 +1097,10 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
         var finalResults = await ResolveFinalResultsAsync(results, cancellationToken).ConfigureAwait(false);
         return parsed.SortMode switch
         {
-            QuerySortMode.Name => finalResults.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToArray(),
-            QuerySortMode.Size => finalResults.OrderByDescending(r => r.SizeBytes).ToArray(),
-            QuerySortMode.DateModified => finalResults.OrderByDescending(r => r.LastModified).ToArray(),
-            QuerySortMode.Path => finalResults.OrderBy(r => r.FullPath, StringComparer.OrdinalIgnoreCase).ToArray(),
+            QuerySortMode.Name => finalResults.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).Take(query.MaxResults).ToArray(),
+            QuerySortMode.Size => finalResults.OrderByDescending(r => r.SizeBytes).Take(query.MaxResults).ToArray(),
+            QuerySortMode.DateModified => finalResults.OrderByDescending(r => r.LastModified).Take(query.MaxResults).ToArray(),
+            QuerySortMode.Path => finalResults.OrderBy(r => r.FullPath, StringComparer.OrdinalIgnoreCase).Take(query.MaxResults).ToArray(),
             _ => finalResults
         };
     }

@@ -968,6 +968,34 @@ public unsafe sealed class SearchArena : IDisposable
     private static int GetFilterWordCount(int records) =>
         ((records - 1) / (RecordsPerBlock * BlocksPerFilterGroup) + 1) * FilterBits;
 
+    private static long _nextLockOrder;
+    private readonly long _lockOrder = Interlocked.Increment(ref _nextLockOrder);
+
+    /// <summary>
+    /// Returns up to <paramref name="maxResults"/> active records for filter-only queries (e.g. ext:pdf without keywords).
+    /// </summary>
+    public IReadOnlyList<SearchResultItem> QueryUnfiltered(
+        FileCategory filterCategory = FileCategory.All,
+        int maxResults = 500,
+        CancellationToken cancellationToken = default)
+    {
+        if (maxResults <= 0) return Array.Empty<SearchResultItem>();
+        lock (_lock)
+        {
+            if (_disposed || _recordCount == 0) return Array.Empty<SearchResultItem>();
+            var results = new List<SearchResultItem>(Math.Min(maxResults, _recordCount));
+            for (int i = 0; i < _recordCount && results.Count < maxResults; i++)
+            {
+                if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+                var rec = _records[i];
+                if (rec.IsRemoved) continue;
+                if (filterCategory != FileCategory.All && rec.Category != filterCategory) continue;
+                results.Add(MaterializeItem((uint)i, rec));
+            }
+            return results;
+        }
+    }
+
     /// <summary>
     /// Atomically swaps internal unmanaged buffers with a freshly built arena and frees old buffers.
     /// </summary>
@@ -976,16 +1004,20 @@ public unsafe sealed class SearchArena : IDisposable
         ArgumentNullException.ThrowIfNull(fresh);
         if (ReferenceEquals(this, fresh)) return;
 
-        lock (_lock)
+        object firstLock = _lockOrder < fresh._lockOrder ? _lock : fresh._lock;
+        object secondLock = _lockOrder < fresh._lockOrder ? fresh._lock : _lock;
+
+        lock (firstLock)
         {
-            if (_disposed) return;
-            lock (fresh._lock)
+            lock (secondLock)
             {
-                if (fresh._disposed) return;
+                if (_disposed || fresh._disposed) return;
 
                 var oldRecords = _records;
                 var oldHeap = _nameHeap;
                 var oldMasks = _charMasks;
+                int oldRecordCap = _recordCapacity;
+                int oldHeapCap = _nameHeapCapacity;
 
                 _records = fresh._records;
                 _nameHeap = fresh._nameHeap;
@@ -1002,6 +1034,8 @@ public unsafe sealed class SearchArena : IDisposable
                 fresh._records = oldRecords;
                 fresh._nameHeap = oldHeap;
                 fresh._charMasks = oldMasks;
+                fresh._recordCapacity = oldRecordCap;
+                fresh._nameHeapCapacity = oldHeapCap;
                 fresh._recordCount = 0;
                 fresh._removedCount = 0;
                 fresh._nameHeapOffset = 0;
