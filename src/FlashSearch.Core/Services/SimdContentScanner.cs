@@ -1,14 +1,24 @@
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.MemoryMappedFiles;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace FlashSearch.Core.Services;
 
+public readonly record struct ContentMatchOccurrence(
+    int LineNumber,
+    int ColumnNumber,
+    string Before,
+    string MatchText,
+    string After);
+
 /// <summary>
 /// Zero-lock, memory-mapped SIMD content scanner for Tier-2 on-demand content: queries.
-/// Never hydrates cloud-only placeholder files.
+/// Supports multi-occurrence line/column extraction, regex/multiline matching, encoding detection,
+/// binary sniffing, and never hydrates cloud-only placeholder files.
 /// </summary>
 public static class SimdContentScanner
 {
@@ -16,6 +26,222 @@ public static class SimdContentScanner
         FileAttributes.Offline |
         (FileAttributes)0x00040000 | // FILE_ATTRIBUTE_RECALL_ON_OPEN
         (FileAttributes)0x00400000;  // FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+
+    public static IReadOnlyList<ContentMatchOccurrence> FindAllMatches(
+        string fullPath,
+        string pattern,
+        ContentEncodingMode encodingMode = ContentEncodingMode.Auto,
+        bool isRegex = false,
+        bool multiline = false,
+        long maxFileBytes = 2 * 1024 * 1024,
+        int maxMatchesPerFile = 50)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath) || string.IsNullOrEmpty(pattern) || maxMatchesPerFile <= 0)
+        {
+            return Array.Empty<ContentMatchOccurrence>();
+        }
+
+        var attributes = File.GetAttributes(fullPath);
+        if ((attributes & CloudDehydratedMask) != 0)
+        {
+            return Array.Empty<ContentMatchOccurrence>();
+        }
+
+        using var stream = new FileStream(
+            fullPath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+
+        long length = stream.Length;
+        if (length <= 0 || length > maxFileBytes)
+        {
+            return Array.Empty<ContentMatchOccurrence>();
+        }
+
+        byte[] buffer = ArrayPool<byte>.Shared.Rent((int)length);
+        try
+        {
+            var data = buffer.AsSpan(0, (int)length);
+            int read = stream.ReadAtLeast(data, data.Length, false);
+            var slice = data[..read];
+
+            ContentEncodingMode effectiveMode = encodingMode;
+            if (effectiveMode == ContentEncodingMode.Auto)
+            {
+                var probe = slice[..Math.Min(4096, slice.Length)];
+                effectiveMode = DetectEncoding(probe, out bool isBinary);
+                if (isBinary)
+                {
+                    return Array.Empty<ContentMatchOccurrence>();
+                }
+            }
+
+            if (!isRegex && effectiveMode == ContentEncodingMode.Utf8)
+            {
+                return FindAllUtf8LiteralMatches(slice, Encoding.UTF8.GetBytes(pattern.ToLowerInvariant()), maxMatchesPerFile);
+            }
+
+            string text = DecodeText(slice, effectiveMode);
+            if (text.Length == 0)
+            {
+                return Array.Empty<ContentMatchOccurrence>();
+            }
+
+            return isRegex
+                ? FindAllRegexMatches(text, pattern, multiline, maxMatchesPerFile)
+                : FindAllTextLiteralMatches(text, pattern, maxMatchesPerFile);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+        }
+    }
+
+    private static IReadOnlyList<ContentMatchOccurrence> FindAllUtf8LiteralMatches(
+        ReadOnlySpan<byte> haystack,
+        ReadOnlySpan<byte> needleLower,
+        int maxMatches)
+    {
+        if (needleLower.Length == 0 || needleLower.Length > haystack.Length)
+        {
+            return Array.Empty<ContentMatchOccurrence>();
+        }
+
+        var firstByteTargets = FirstByteTargets(needleLower[0]);
+        var matches = new List<ContentMatchOccurrence>();
+        int offset = 0;
+        int limit = haystack.Length - needleLower.Length;
+
+        while (offset <= limit && matches.Count < maxMatches)
+        {
+            int idx = haystack[offset..(limit + 1)].IndexOfAny(firstByteTargets);
+            if (idx < 0) break;
+
+            int candidateStart = offset + idx;
+            if (FoldAscii(haystack[candidateStart + needleLower.Length - 1]) == needleLower[^1] &&
+                MatchesAsciiCaseInsensitive(haystack.Slice(candidateStart, needleLower.Length), needleLower))
+            {
+                ExtractSnippet(haystack, candidateStart, needleLower.Length,
+                    out int lineNumber, out int columnNumber, out string before, out string matchText, out string after);
+                matches.Add(new ContentMatchOccurrence(lineNumber, columnNumber, before, matchText, after));
+                offset = candidateStart + Math.Max(1, needleLower.Length);
+            }
+            else
+            {
+                offset = candidateStart + 1;
+            }
+        }
+
+        return matches;
+    }
+
+    private static IReadOnlyList<ContentMatchOccurrence> FindAllTextLiteralMatches(
+        string text,
+        string pattern,
+        int maxMatches)
+    {
+        var matches = new List<ContentMatchOccurrence>();
+        int idx = 0;
+        while (idx <= text.Length - pattern.Length && matches.Count < maxMatches)
+        {
+            int found = text.IndexOf(pattern, idx, StringComparison.OrdinalIgnoreCase);
+            if (found < 0) break;
+            ExtractStringSnippet(text, found, pattern.Length,
+                out int lineNumber, out int columnNumber, out string before, out string matchText, out string after);
+            matches.Add(new ContentMatchOccurrence(lineNumber, columnNumber, before, matchText, after));
+            idx = found + Math.Max(1, pattern.Length);
+        }
+        return matches;
+    }
+
+    private static IReadOnlyList<ContentMatchOccurrence> FindAllRegexMatches(
+        string text,
+        string pattern,
+        bool multiline,
+        int maxMatches)
+    {
+        Regex regex;
+        try
+        {
+            var options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant |
+                          (multiline ? RegexOptions.Singleline | RegexOptions.Multiline : RegexOptions.Multiline);
+            regex = new Regex(pattern, options, TimeSpan.FromSeconds(1));
+        }
+        catch (ArgumentException)
+        {
+            return Array.Empty<ContentMatchOccurrence>();
+        }
+
+        var matches = new List<ContentMatchOccurrence>();
+        try
+        {
+            foreach (Match m in regex.Matches(text))
+            {
+                if (!m.Success || m.Length == 0) continue;
+                ExtractStringSnippet(text, m.Index, m.Length,
+                    out int lineNumber, out int columnNumber, out string before, out string matchText, out string after);
+                matches.Add(new ContentMatchOccurrence(lineNumber, columnNumber, before, matchText, after));
+                if (matches.Count >= maxMatches) break;
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // Return whatever matches were found before timeout
+        }
+        return matches;
+    }
+
+    private static string DecodeText(ReadOnlySpan<byte> slice, ContentEncodingMode mode)
+    {
+        return mode switch
+        {
+            ContentEncodingMode.Utf16Le => Encoding.Unicode.GetString(slice),
+            ContentEncodingMode.Utf16Be => Encoding.BigEndianUnicode.GetString(slice),
+            ContentEncodingMode.Ansi => Encoding.Latin1.GetString(slice),
+            _ => Encoding.UTF8.GetString(slice)
+        };
+    }
+
+    private static void ExtractStringSnippet(
+        string text,
+        int matchOffset,
+        int matchLength,
+        out int lineNumber,
+        out int columnNumber,
+        out string before,
+        out string matchText,
+        out string after)
+    {
+        int line = 1;
+        int lineStart = 0;
+        for (int i = 0; i < matchOffset; i++)
+        {
+            if (text[i] == '\n')
+            {
+                line++;
+                lineStart = i + 1;
+            }
+        }
+
+        int lineEnd = matchOffset + matchLength;
+        while (lineEnd < text.Length && text[lineEnd] is not ('\n' or '\r'))
+        {
+            lineEnd++;
+        }
+
+        int beforeStart = Math.Max(lineStart, matchOffset - 32);
+        int afterEnd = Math.Min(lineEnd, matchOffset + matchLength + 48);
+
+        lineNumber = line;
+        columnNumber = (matchOffset - lineStart) + 1;
+        string prefix = beforeStart > lineStart ? "…" : string.Empty;
+        string suffix = afterEnd < lineEnd ? "…" : string.Empty;
+
+        before = (prefix + text[beforeStart..matchOffset]).TrimStart();
+        matchText = text.Substring(matchOffset, matchLength);
+        after = text[(matchOffset + matchLength)..afterEnd] + suffix;
+    }
 
     public static unsafe bool ContainsTermMemoryMapped(string fullPath, string term, long maxFileBytes = 2 * 1024 * 1024)
     {
@@ -450,6 +676,19 @@ public static class SimdContentScanner
         out string matchText,
         out string after)
     {
+        ExtractSnippet(haystack, matchOffset, matchLength, out lineNumber, out _, out before, out matchText, out after);
+    }
+
+    private static void ExtractSnippet(
+        ReadOnlySpan<byte> haystack,
+        int matchOffset,
+        int matchLength,
+        out int lineNumber,
+        out int columnNumber,
+        out string before,
+        out string matchText,
+        out string after)
+    {
         var prefixSpan = haystack[..matchOffset];
         int line = 1 + prefixSpan.Count((byte)'\n');
         int lastNewline = prefixSpan.LastIndexOf((byte)'\n');
@@ -465,6 +704,7 @@ public static class SimdContentScanner
         int afterEnd = Math.Min(lineEnd, matchOffset + matchLength + 48);
 
         lineNumber = line;
+        columnNumber = 1 + Encoding.UTF8.GetCharCount(haystack[lineStart..matchOffset]);
         string prefix = beforeStart > lineStart ? "…" : string.Empty;
         string suffix = afterEnd < lineEnd ? "…" : string.Empty;
 

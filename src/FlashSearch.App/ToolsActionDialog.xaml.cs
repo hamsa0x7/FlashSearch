@@ -16,10 +16,7 @@ public partial class ToolsActionDialog : Window
 {
     private readonly IReadOnlyList<string> _targetFiles;
     private readonly DispatcherTimer _clockTimer;
-    private readonly string _scratchpadPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "FlashSearch",
-        "scratchpad.txt");
+    private readonly string _scratchpadPath = FlashSearch.Core.Services.FlashSearchPaths.GetDataFile("scratchpad.txt");
     private bool _loadingScratchpad;
 
     public ToolsActionDialog(IReadOnlyList<string> targetFiles, int initialTabIndex = 0)

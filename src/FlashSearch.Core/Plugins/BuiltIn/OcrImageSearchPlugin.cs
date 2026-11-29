@@ -32,9 +32,7 @@ public sealed class OcrImageSearchPlugin : IAiIntelligencePlugin
     public OcrImageSearchPlugin(IOcrTextExtractor extractor, string? cachePath = null)
     {
         _extractor = extractor ?? throw new ArgumentNullException(nameof(extractor));
-        _cachePath = cachePath ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "FlashSearch", "ocr-cache.json");
+        _cachePath = cachePath ?? Services.FlashSearchPaths.GetDataFile("ocr-cache.json");
     }
 
     public PluginDescriptor Descriptor { get; } = new(

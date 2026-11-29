@@ -202,10 +202,7 @@ public sealed class StashHistoryStore
 
     public StashHistoryStore(string? historyPath = null)
     {
-        _historyPath = historyPath ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "FlashSearch",
-            "stash-history.json");
+        _historyPath = historyPath ?? FlashSearchPaths.GetDataFile("stash-history.json");
     }
 
     public IReadOnlyList<StashHistorySnapshot> LoadAll()

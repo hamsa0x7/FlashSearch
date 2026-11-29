@@ -23,9 +23,17 @@ public unsafe sealed class PrefixFstIndex : IDisposable
     private const int SymSpellPrefixLength = 7;
 
     private readonly Dictionary<string, object> _entries = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<string>> _symSpellDeletes = new(StringComparer.Ordinal);
+    private readonly Dictionary<ulong, List<int>> _symSpellDeleteHashes = new();
     private string[]? _sortedKeys;
+    private bool _symSpellBuilt;
     private readonly object _lock = new();
+
+    // Compact in-memory byte-packed representation (mirrors the mmap layout without Dictionary/string heap overhead)
+    private byte[]? _packedKeyBytes;
+    private int[]? _packedKeyOffsets;
+    private uint[]? _packedPostings;
+    private int[]? _packedPostingOffsets;
+    private int _packedKeyCount;
 
     private MemoryMappedFile? _mmapFile;
     private MemoryMappedViewAccessor? _mmapAccessor;
@@ -44,8 +52,22 @@ public unsafe sealed class PrefixFstIndex : IDisposable
         {
             lock (_lock)
             {
-                return _mmapPtr != null ? _mmapKeyCount : _entries.Count;
+                if (_mmapPtr != null) return _mmapKeyCount;
+                if (_packedKeyBytes is not null) return _packedKeyCount;
+                return _entries.Count;
             }
+        }
+    }
+
+    public void Freeze()
+    {
+        lock (_lock)
+        {
+            if (_disposed || _mmapPtr != null || _packedKeyBytes is not null || _entries.Count == 0)
+            {
+                return;
+            }
+            PackInMemoryLocked();
         }
     }
 
@@ -60,6 +82,7 @@ public unsafe sealed class PrefixFstIndex : IDisposable
         {
             if (_disposed) return;
             EnsureMutableFromMmapLocked();
+            EnsureMutableFromPackedLocked();
             InsertKey(normalizedName.ToString(), recordId);
 
             int dotIndex = normalizedName.LastIndexOf('.');
@@ -85,6 +108,7 @@ public unsafe sealed class PrefixFstIndex : IDisposable
             }
 
             _sortedKeys = null;
+            _symSpellBuilt = false;
         }
     }
 
@@ -93,9 +117,11 @@ public unsafe sealed class PrefixFstIndex : IDisposable
         lock (_lock)
         {
             ReleaseMmapLocked();
+            ReleasePackedLocked();
             _entries.Clear();
-            _symSpellDeletes.Clear();
+            _symSpellDeleteHashes.Clear();
             _sortedKeys = null;
+            _symSpellBuilt = false;
         }
     }
 
@@ -117,33 +143,10 @@ public unsafe sealed class PrefixFstIndex : IDisposable
         {
             if (_disposed) return false;
             EnsureMutableFromMmapLocked();
-            string[] keys = EnsureSortedKeysLocked();
-            int keyCount = keys.Length;
-
-            using var keyBytesStream = new MemoryStream(Math.Max(1024, keyCount * 12));
-            var keyOffsets = new int[keyCount + 1];
-            var postingOffsets = new int[keyCount + 1];
-            var postings = new List<uint>(keyCount);
-
-            for (int i = 0; i < keyCount; i++)
+            if (_packedKeyBytes is null)
             {
-                keyOffsets[i] = (int)keyBytesStream.Length;
-                byte[] utf8 = Encoding.UTF8.GetBytes(keys[i]);
-                keyBytesStream.Write(utf8, 0, utf8.Length);
-
-                postingOffsets[i] = postings.Count;
-                object val = _entries[keys[i]];
-                if (val is uint singleId)
-                {
-                    postings.Add(singleId);
-                }
-                else if (val is List<uint> list)
-                {
-                    postings.AddRange(list);
-                }
+                PackInMemoryLocked();
             }
-            keyOffsets[keyCount] = (int)keyBytesStream.Length;
-            postingOffsets[keyCount] = postings.Count;
 
             string? dir = Path.GetDirectoryName(filePath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
@@ -153,13 +156,12 @@ public unsafe sealed class PrefixFstIndex : IDisposable
             {
                 writer.Write(MmapMagic);
                 writer.Write(MmapVersion);
-                writer.Write(keyCount);
-                writer.Write(postings.Count);
-                writer.Write(MemoryMarshal.AsBytes(keyOffsets.AsSpan()));
-                writer.Write(MemoryMarshal.AsBytes(postingOffsets.AsSpan()));
-                keyBytesStream.Position = 0;
-                keyBytesStream.CopyTo(fs);
-                writer.Write(MemoryMarshal.AsBytes(CollectionsMarshal.AsSpan(postings)));
+                writer.Write(_packedKeyCount);
+                writer.Write(_packedPostings!.Length);
+                writer.Write(MemoryMarshal.AsBytes(_packedKeyOffsets.AsSpan()));
+                writer.Write(MemoryMarshal.AsBytes(_packedPostingOffsets.AsSpan()));
+                writer.Write(_packedKeyBytes!);
+                writer.Write(MemoryMarshal.AsBytes(_packedPostings.AsSpan()));
             }
             File.Move(tempPath, filePath, overwrite: true);
             return true;
@@ -206,9 +208,11 @@ public unsafe sealed class PrefixFstIndex : IDisposable
                 if (expectedSize != fileInfo.Length) return false;
 
                 ReleaseMmapLocked();
+                ReleasePackedLocked();
                 _entries.Clear();
-                _symSpellDeletes.Clear();
+                _symSpellDeleteHashes.Clear();
                 _sortedKeys = null;
+                _symSpellBuilt = false;
 
                 _mmapFile = mmf;
                 _mmapAccessor = accessor;
@@ -259,6 +263,11 @@ public unsafe sealed class PrefixFstIndex : IDisposable
                 return QueryExactOrPrefixMmapLocked(normalizedPrefix, maxCandidates, cancellationToken);
             }
 
+            if (_packedKeyBytes is not null)
+            {
+                return QueryExactOrPrefixPackedLocked(normalizedPrefix, maxCandidates, cancellationToken);
+            }
+
             string[] keys = EnsureSortedKeysLocked();
             int start = Array.BinarySearch(keys, normalizedPrefix, StringComparer.Ordinal);
             if (start < 0)
@@ -306,6 +315,7 @@ public unsafe sealed class PrefixFstIndex : IDisposable
         lock (_lock)
         {
             EnsureMutableFromMmapLocked();
+            EnsureMutableFromPackedLocked();
             if (_entries.TryGetValue(normalizedTerm, out var exactVal))
             {
                 AppendRecordIds(exactVal, exactBucket, exactSeen, maxCandidates);
@@ -313,24 +323,26 @@ public unsafe sealed class PrefixFstIndex : IDisposable
 
             // O(1) SymSpell symmetric-delete lookup: generate <= maxEditDistance deletes of the
             // query prefix and verify only the matching dictionary candidates.
+            EnsureSymSpellBuiltLocked();
+            string[] keys = _sortedKeys!;
             string queryPrefix = normalizedTerm.Length > SymSpellPrefixLength
                 ? normalizedTerm[..SymSpellPrefixLength]
                 : normalizedTerm;
 
-            var queryDeletes = new HashSet<string>(StringComparer.Ordinal) { queryPrefix };
-            CollectDeletes(queryPrefix, 0, Math.Min(maxEditDistance, SymSpellMaxEditDistance), queryDeletes);
+            var queryDeleteHashes = new HashSet<ulong> { HashString64(queryPrefix) };
+            CollectDeleteHashes(queryPrefix, 0, Math.Min(maxEditDistance, SymSpellMaxEditDistance), queryDeleteHashes);
 
-            foreach (string del in queryDeletes)
+            foreach (ulong delHash in queryDeleteHashes)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!_symSpellDeletes.TryGetValue(del, out var candidates))
+                if (!_symSpellDeleteHashes.TryGetValue(delHash, out var candidateIndices))
                 {
                     continue;
                 }
 
-                for (int i = 0; i < candidates.Count; i++)
+                for (int i = 0; i < candidateIndices.Count; i++)
                 {
-                    string candidate = candidates[i];
+                    string candidate = keys[candidateIndices[i]];
                     if (!checkedCandidates.Add(candidate)) continue;
                     if (Math.Abs(candidate.Length - normalizedTerm.Length) > maxEditDistance) continue;
 
@@ -355,9 +367,7 @@ public unsafe sealed class PrefixFstIndex : IDisposable
     {
         if (!_entries.TryGetValue(key, out var existing))
         {
-            // Box single uint only when shared, or store uint directly for unique keys
             _entries[key] = recordId;
-            IndexSymSpellDeletesLocked(key);
             return;
         }
 
@@ -375,35 +385,60 @@ public unsafe sealed class PrefixFstIndex : IDisposable
         }
     }
 
-    private void IndexSymSpellDeletesLocked(string key)
+    private void EnsureSymSpellBuiltLocked()
     {
-        if (key.Length < 2) return;
-        string prefix = key.Length > SymSpellPrefixLength ? key[..SymSpellPrefixLength] : key;
-        var deletes = new HashSet<string>(StringComparer.Ordinal) { prefix };
-        CollectDeletes(prefix, 0, SymSpellMaxEditDistance, deletes);
-        foreach (string del in deletes)
+        if (_symSpellBuilt) return;
+        _symSpellDeleteHashes.Clear();
+        string[] keys = EnsureSortedKeysLocked();
+        var deletes = new HashSet<ulong>();
+        for (int keyIdx = 0; keyIdx < keys.Length; keyIdx++)
         {
-            if (!_symSpellDeletes.TryGetValue(del, out var list))
+            string key = keys[keyIdx];
+            if (key.Length < 2) continue;
+            string prefix = key.Length > SymSpellPrefixLength ? key[..SymSpellPrefixLength] : key;
+            deletes.Clear();
+            deletes.Add(HashString64(prefix));
+            CollectDeleteHashes(prefix, 0, SymSpellMaxEditDistance, deletes);
+            foreach (ulong delHash in deletes)
             {
-                list = new List<string>(1);
-                _symSpellDeletes[del] = list;
+                if (!_symSpellDeleteHashes.TryGetValue(delHash, out var list))
+                {
+                    list = new List<int>(1);
+                    _symSpellDeleteHashes[delHash] = list;
+                }
+                list.Add(keyIdx);
             }
-            list.Add(key);
         }
+        _symSpellBuilt = true;
     }
 
-    private static void CollectDeletes(string word, int editDistance, int maxEditDistance, HashSet<string> deletes)
+    private static void CollectDeleteHashes(ReadOnlySpan<char> word, int editDistance, int maxEditDistance, HashSet<ulong> deletes)
     {
         if (editDistance >= maxEditDistance || word.Length <= 1) return;
         int nextDist = editDistance + 1;
+        Span<char> buf = word.Length <= 64 ? stackalloc char[word.Length - 1] : new char[word.Length - 1];
         for (int i = 0; i < word.Length; i++)
         {
-            string delete = word.Remove(i, 1);
-            if (deletes.Add(delete) && nextDist < maxEditDistance)
+            if (i > 0) word[..i].CopyTo(buf);
+            if (i + 1 < word.Length) word[(i + 1)..].CopyTo(buf[i..]);
+            ulong hash = HashSpan64(buf);
+            if (deletes.Add(hash) && nextDist < maxEditDistance)
             {
-                CollectDeletes(delete, nextDist, maxEditDistance, deletes);
+                CollectDeleteHashes(buf, nextDist, maxEditDistance, deletes);
             }
         }
+    }
+
+    private static ulong HashString64(string text) => HashSpan64(text.AsSpan());
+
+    private static ulong HashSpan64(ReadOnlySpan<char> span)
+    {
+        ulong hash = 14695981039346656037UL;
+        for (int i = 0; i < span.Length; i++)
+        {
+            hash = (hash ^ span[i]) * 1099511628211UL;
+        }
+        return hash;
     }
 
     private string[] EnsureSortedKeysLocked()
@@ -518,6 +553,137 @@ public unsafe sealed class PrefixFstIndex : IDisposable
         }
         _sortedKeys = null;
         ReleaseMmapLocked();
+    }
+
+    private void PackInMemoryLocked()
+    {
+        string[] keys = EnsureSortedKeysLocked();
+        int keyCount = keys.Length;
+        using var keyBytesStream = new MemoryStream(Math.Max(256, keyCount * 10));
+        var keyOffsets = new int[keyCount + 1];
+        var postingOffsets = new int[keyCount + 1];
+        var postings = new List<uint>(keyCount);
+
+        for (int i = 0; i < keyCount; i++)
+        {
+            keyOffsets[i] = (int)keyBytesStream.Length;
+            byte[] utf8 = Encoding.UTF8.GetBytes(keys[i]);
+            keyBytesStream.Write(utf8, 0, utf8.Length);
+
+            postingOffsets[i] = postings.Count;
+            object val = _entries[keys[i]];
+            if (val is uint singleId)
+            {
+                postings.Add(singleId);
+            }
+            else if (val is List<uint> list)
+            {
+                postings.AddRange(list);
+            }
+        }
+        keyOffsets[keyCount] = (int)keyBytesStream.Length;
+        postingOffsets[keyCount] = postings.Count;
+
+        _packedKeyBytes = keyBytesStream.ToArray();
+        _packedKeyOffsets = keyOffsets;
+        _packedPostings = postings.ToArray();
+        _packedPostingOffsets = postingOffsets;
+        _packedKeyCount = keyCount;
+
+        _entries.Clear();
+        _sortedKeys = null;
+        _symSpellDeleteHashes.Clear();
+        _symSpellBuilt = false;
+    }
+
+    private void EnsureMutableFromPackedLocked()
+    {
+        if (_packedKeyBytes is null || _packedKeyOffsets is null || _packedPostings is null || _packedPostingOffsets is null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < _packedKeyCount; i++)
+        {
+            int kStart = _packedKeyOffsets[i];
+            int kEnd = _packedKeyOffsets[i + 1];
+            string key = Encoding.UTF8.GetString(_packedKeyBytes, kStart, kEnd - kStart);
+            int pStart = _packedPostingOffsets[i];
+            int pEnd = _packedPostingOffsets[i + 1];
+            for (int p = pStart; p < pEnd; p++)
+            {
+                InsertKey(key, _packedPostings[p]);
+            }
+        }
+
+        ReleasePackedLocked();
+        _sortedKeys = null;
+    }
+
+    private void ReleasePackedLocked()
+    {
+        _packedKeyBytes = null;
+        _packedKeyOffsets = null;
+        _packedPostings = null;
+        _packedPostingOffsets = null;
+        _packedKeyCount = 0;
+    }
+
+    private List<uint> QueryExactOrPrefixPackedLocked(
+        string normalizedPrefix,
+        int maxCandidates,
+        CancellationToken cancellationToken)
+    {
+        var results = new List<uint>();
+        if (_packedKeyBytes is null || _packedKeyOffsets is null || _packedPostings is null || _packedPostingOffsets is null || _packedKeyCount == 0)
+        {
+            return results;
+        }
+
+        byte[] prefixBytes = Encoding.UTF8.GetBytes(normalizedPrefix);
+        int lo = 0;
+        int hi = _packedKeyCount - 1;
+        int start = _packedKeyCount;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            int kStart = _packedKeyOffsets[mid];
+            int kEnd = _packedKeyOffsets[mid + 1];
+            var midKey = _packedKeyBytes.AsSpan(kStart, kEnd - kStart);
+            int cmp = midKey.SequenceCompareTo(prefixBytes);
+            if (cmp >= 0)
+            {
+                start = mid;
+                hi = mid - 1;
+            }
+            else
+            {
+                lo = mid + 1;
+            }
+        }
+
+        var seen = new HashSet<uint>();
+        for (int i = start; i < _packedKeyCount && results.Count < maxCandidates; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int kStart = _packedKeyOffsets[i];
+            int kEnd = _packedKeyOffsets[i + 1];
+            var key = _packedKeyBytes.AsSpan(kStart, kEnd - kStart);
+            if (!key.StartsWith(prefixBytes)) break;
+
+            int pStart = _packedPostingOffsets[i];
+            int pEnd = _packedPostingOffsets[i + 1];
+            for (int p = pStart; p < pEnd && results.Count < maxCandidates; p++)
+            {
+                uint id = _packedPostings[p];
+                if (seen.Add(id))
+                {
+                    results.Add(id);
+                }
+            }
+        }
+
+        return results;
     }
 
     private void ReleaseMmapLocked()

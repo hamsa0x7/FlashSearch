@@ -256,6 +256,9 @@
                                 <CheckBox x:Name="AlwaysOnTopCheckBox"
                                           Content="Always on top"
                                           Foreground="#F8FAFC" FontSize="12" Margin="0,0,0,10" />
+                                <CheckBox x:Name="SlideOverPreviewCheckBox"
+                                          Content="Slide preview over action pane on click (uncheck for popup)"
+                                          Foreground="#F8FAFC" FontSize="12" Margin="0,0,0,10" />
                                 <TextBlock Text="Summon shortcut (click box and press keys, Backspace to reset)"
                                            FontSize="11" Foreground="#94A3B8" Margin="0,0,0,4" />
                                 <TextBox x:Name="HotKeyRecorderBox" IsReadOnly="True"

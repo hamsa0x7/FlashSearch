@@ -152,59 +152,76 @@ public unsafe sealed class SearchArena : IDisposable
     {
         lock (_lock)
         {
-            if (recordIndex >= _recordCount) return string.Empty;
-
-            // Collect parent indices on stack (or heap fallback if very deep)
-            uint[]? heapLineage = null;
-            Span<uint> lineage = stackalloc uint[64];
-            int depth = 0;
-            uint current = recordIndex;
-
-            while (current != SearchRecord.RootParentId && current < (uint)_recordCount)
-            {
-                if (heapLineage != null)
-                {
-                    if (depth >= heapLineage.Length)
-                    {
-                        Array.Resize(ref heapLineage, heapLineage.Length * 2);
-                    }
-                    heapLineage[depth++] = current;
-                }
-                else if (depth < lineage.Length)
-                {
-                    lineage[depth++] = current;
-                }
-                else
-                {
-                    heapLineage = new uint[128];
-                    lineage.CopyTo(heapLineage);
-                    heapLineage[depth++] = current;
-                }
-
-                current = _records[current].ParentId;
-            }
-
-            var effectiveLineage = heapLineage != null ? heapLineage.AsSpan(0, depth) : lineage[..depth];
-
-            // Build string
-            var sb = new StringBuilder(128);
-            for (int i = depth - 1; i >= 0; i--)
-            {
-                uint idx = effectiveLineage[i];
-                var rec = _records[idx];
-                var nameSpan = new ReadOnlySpan<byte>(_nameHeap + rec.NameOffset, rec.NameLen);
-                string segment = Encoding.UTF8.GetString(nameSpan);
-
-                if (sb.Length > 0 && sb[^1] != '\\' && !segment.StartsWith('\\'))
-                {
-                    sb.Append('\\');
-                }
-
-                sb.Append(segment);
-            }
-
-            return sb.ToString();
+            return GetFullPathLocked(recordIndex);
         }
+    }
+
+    private string GetFullPathLocked(uint recordIndex)
+    {
+        if (recordIndex >= _recordCount) return string.Empty;
+
+        // Collect parent indices on stack (or heap fallback if very deep)
+        uint[]? heapLineage = null;
+        Span<uint> lineage = stackalloc uint[64];
+        int depth = 0;
+        uint current = recordIndex;
+
+        while (current != SearchRecord.RootParentId && current < (uint)_recordCount)
+        {
+            if (heapLineage != null)
+            {
+                if (depth >= heapLineage.Length)
+                {
+                    Array.Resize(ref heapLineage, heapLineage.Length * 2);
+                }
+                heapLineage[depth++] = current;
+            }
+            else if (depth < lineage.Length)
+            {
+                lineage[depth++] = current;
+            }
+            else
+            {
+                heapLineage = new uint[128];
+                lineage.CopyTo(heapLineage);
+                heapLineage[depth++] = current;
+            }
+
+            current = _records[current].ParentId;
+        }
+
+        var effectiveLineage = heapLineage != null ? heapLineage.AsSpan(0, depth) : lineage[..depth];
+
+        // Build string
+        var sb = new StringBuilder(128);
+        for (int i = depth - 1; i >= 0; i--)
+        {
+            uint idx = effectiveLineage[i];
+            var rec = _records[idx];
+            var nameSpan = new ReadOnlySpan<byte>(_nameHeap + rec.NameOffset, rec.NameLen);
+            string segment = Encoding.UTF8.GetString(nameSpan);
+
+            if (sb.Length > 0 && sb[^1] != '\\' && !segment.StartsWith('\\'))
+            {
+                sb.Append('\\');
+            }
+
+            sb.Append(segment);
+        }
+
+        return sb.ToString();
+    }
+
+    private int GetPathDepthLocked(uint recordIndex)
+    {
+        int depth = 0;
+        uint current = recordIndex;
+        while (current != SearchRecord.RootParentId && current < (uint)_recordCount && depth < 128)
+        {
+            depth++;
+            current = _records[current].ParentId;
+        }
+        return depth;
     }
 
     /// <summary>
@@ -309,6 +326,7 @@ public unsafe sealed class SearchArena : IDisposable
                 string normName = SearchTextNormalizer.Normalize(rawName);
                 index.PrefixFst.Add((uint)i, normName);
             }
+            index.PrefixFst.Freeze();
         });
 
         _layeredIndex = index;
@@ -330,7 +348,8 @@ public unsafe sealed class SearchArena : IDisposable
         string rawQuery,
         FileCategory filterCategory = FileCategory.All,
         int maxResults = 500,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<string, int>? getLaunchCount = null)
     {
         if (maxResults <= 0 || string.IsNullOrWhiteSpace(rawQuery))
         {
@@ -372,7 +391,8 @@ public unsafe sealed class SearchArena : IDisposable
                     filterCategory,
                     maxResults,
                     upperNameBuffer,
-                    cancellationToken);
+                    cancellationToken,
+                    getLaunchCount);
             }
 
             var layeredIndex = EnsureLayeredIndexLocked();
@@ -402,6 +422,9 @@ public unsafe sealed class SearchArena : IDisposable
                 }
 
                 var nameSpan = new ReadOnlySpan<byte>(_nameHeap + record.NameOffset, record.NameLen);
+                int pathDepth = GetPathDepthLocked(id);
+                string? fullPath = getLaunchCount is not null ? GetFullPathLocked(id) : null;
+                int launchCount = fullPath is not null ? getLaunchCount!(fullPath) : 0;
                 int score;
                 if (!record.HasDiacritics && record.NameLen <= rawCharBuffer.Length)
                 {
@@ -414,18 +437,24 @@ public unsafe sealed class SearchArena : IDisposable
                     }
                     ReadOnlySpan<char> normNameSpan = normCharBuffer[..charCount];
                     if (hasNumericTerms && MissingNumericTerm(terms, normNameSpan)) continue;
+                    ReadOnlySpan<char> normPathSpan = fullPath is not null
+                        ? SearchTextNormalizer.Normalize(fullPath)
+                        : normNameSpan;
                     score = SmithWatermanScorer.ScoreCandidate(
-                        rawNameSpan, normNameSpan, normNameSpan, normalizedQuery, terms,
-                        pathDepth: 0, launchCount: 0, isDirectory: record.IsDirectory);
+                        rawNameSpan, normNameSpan, normPathSpan, normalizedQuery, terms,
+                        pathDepth: pathDepth, launchCount: launchCount, isDirectory: record.IsDirectory);
                 }
                 else
                 {
                     string rawName = Encoding.UTF8.GetString(nameSpan);
                     string normName = SearchTextNormalizer.Normalize(rawName);
                     if (hasNumericTerms && MissingNumericTerm(terms, normName)) continue;
+                    string normPath = fullPath is not null
+                        ? SearchTextNormalizer.Normalize(fullPath)
+                        : normName;
                     score = SmithWatermanScorer.ScoreCandidate(
-                        rawName, normName, normName, normalizedQuery, terms,
-                        pathDepth: 0, launchCount: 0, isDirectory: record.IsDirectory);
+                        rawName, normName, normPath, normalizedQuery, terms,
+                        pathDepth: pathDepth, launchCount: launchCount, isDirectory: record.IsDirectory);
                 }
 
                 scored.Add((id, record, score));
@@ -509,7 +538,8 @@ public unsafe sealed class SearchArena : IDisposable
         FileCategory filterCategory,
         int maxResults,
         Span<byte> upperNameBuffer,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, int>? getLaunchCount = null)
     {
         string normalizedQuery = string.Join(' ', terms);
         var topQueue = new PriorityQueue<(uint Id, SearchRecord Record, int Score), int>(Math.Min(maxResults, 256));
@@ -557,14 +587,18 @@ public unsafe sealed class SearchArena : IDisposable
                 var nameSpan = new ReadOnlySpan<byte>(_nameHeap + record.NameOffset, record.NameLen);
                 string rawName = Encoding.UTF8.GetString(nameSpan);
                 string normName = SearchTextNormalizer.Normalize(rawName);
+                int pathDepth = GetPathDepthLocked((uint)i);
+                string? fullPath = getLaunchCount is not null ? GetFullPathLocked((uint)i) : null;
+                int launchCount = fullPath is not null ? getLaunchCount!(fullPath) : 0;
+                string normPath = fullPath is not null ? SearchTextNormalizer.Normalize(fullPath) : normName;
                 int score = SmithWatermanScorer.ScoreCandidate(
                     rawName,
                     normName,
-                    normName,
+                    normPath,
                     normalizedQuery,
                     terms,
-                    pathDepth: 0,
-                    launchCount: 0,
+                    pathDepth: pathDepth,
+                    launchCount: launchCount,
                     isDirectory: record.IsDirectory);
                 if (topQueue.Count < maxResults)
                 {
@@ -972,27 +1006,79 @@ public unsafe sealed class SearchArena : IDisposable
     private readonly long _lockOrder = Interlocked.Increment(ref _nextLockOrder);
 
     /// <summary>
-    /// Returns up to <paramref name="maxResults"/> active records for filter-only queries (e.g. ext:pdf without keywords).
+    /// Returns up to <paramref name="maxResults"/> active records for filter-only queries (e.g. ext:pdf without keywords),
+    /// applying <paramref name="filterTransform"/> before counting toward <paramref name="maxResults"/> and using a bounded
+    /// top-K queue when <paramref name="sortDescendingComparer"/> is provided.
     /// </summary>
     public IReadOnlyList<SearchResultItem> QueryUnfiltered(
         FileCategory filterCategory = FileCategory.All,
         int maxResults = 500,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<SearchResultItem, SearchResultItem?>? filterTransform = null,
+        IComparer<SearchResultItem>? sortDescendingComparer = null)
     {
         if (maxResults <= 0) return Array.Empty<SearchResultItem>();
         lock (_lock)
         {
             if (_disposed || _recordCount == 0) return Array.Empty<SearchResultItem>();
-            var results = new List<SearchResultItem>(Math.Min(maxResults, _recordCount));
-            for (int i = 0; i < _recordCount && results.Count < maxResults; i++)
+
+            if (sortDescendingComparer is null)
+            {
+                var results = new List<SearchResultItem>(Math.Min(maxResults, _recordCount));
+                for (int i = 0; i < _recordCount && results.Count < maxResults; i++)
+                {
+                    if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+                    var rec = _records[i];
+                    if (rec.IsRemoved) continue;
+                    if (filterCategory != FileCategory.All && rec.Category != filterCategory) continue;
+
+                    var item = MaterializeItem((uint)i, rec);
+                    if (filterTransform is not null)
+                    {
+                        item = filterTransform(item);
+                        if (item is null) continue;
+                    }
+                    results.Add(item);
+                }
+                return results;
+            }
+
+            // Bounded top-K heap: retain only the best maxResults items while scanning all eligible records.
+            // Heap priority is reversed so Dequeue/Peek evicts the worst item in the top-K window.
+            var reverseComparer = Comparer<SearchResultItem>.Create((a, b) => sortDescendingComparer.Compare(b, a));
+            var topQueue = new PriorityQueue<SearchResultItem, SearchResultItem>(Math.Min(maxResults, 256), reverseComparer);
+
+            for (int i = 0; i < _recordCount; i++)
             {
                 if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
                 var rec = _records[i];
                 if (rec.IsRemoved) continue;
                 if (filterCategory != FileCategory.All && rec.Category != filterCategory) continue;
-                results.Add(MaterializeItem((uint)i, rec));
+
+                var item = MaterializeItem((uint)i, rec);
+                if (filterTransform is not null)
+                {
+                    item = filterTransform(item);
+                    if (item is null) continue;
+                }
+
+                if (topQueue.Count < maxResults)
+                {
+                    topQueue.Enqueue(item, item);
+                }
+                else if (topQueue.TryPeek(out var worst, out _) && sortDescendingComparer.Compare(item, worst) < 0)
+                {
+                    topQueue.DequeueEnqueue(item, item);
+                }
             }
-            return results;
+
+            var sorted = new List<SearchResultItem>(topQueue.Count);
+            while (topQueue.TryDequeue(out var entry, out _))
+            {
+                sorted.Add(entry);
+            }
+            sorted.Sort(sortDescendingComparer);
+            return sorted;
         }
     }
 
@@ -1089,6 +1175,49 @@ public unsafe sealed class SearchArena : IDisposable
         }
 
         return candidates;
+    }
+
+    /// <summary>
+    /// Groups indexed non-directory, non-cloud files by exact size in memory and returns only paths
+    /// that share a size with at least one other file (zero disk I/O pre-filter for DuplicateFinderService).
+    /// </summary>
+    public List<string> CollectDuplicateSizeCandidates(long minSizeBytes = 1, int maxCandidates = 5_000)
+    {
+        var sizeGroups = new Dictionary<long, List<uint>>();
+        var paths = new List<string>();
+
+        lock (_lock)
+        {
+            for (int i = 0; i < _recordCount; i++)
+            {
+                var record = _records[i];
+                if (record.IsRemoved || record.IsDirectory || record.IsCloudOnly) continue;
+                long size = record.GetSizeBytes();
+                if (size < minSizeBytes) continue;
+
+                if (!sizeGroups.TryGetValue(size, out var ids))
+                {
+                    ids = new List<uint>(1);
+                    sizeGroups[size] = ids;
+                }
+                ids.Add((uint)i);
+            }
+
+            foreach (var ids in sizeGroups.Values)
+            {
+                if (ids.Count < 2) continue;
+                foreach (uint id in ids)
+                {
+                    paths.Add(GetFullPathLocked(id));
+                    if (paths.Count >= maxCandidates)
+                    {
+                        return paths;
+                    }
+                }
+            }
+        }
+
+        return paths;
     }
 
     private static ulong ComputeAsciiCharMask(ReadOnlySpan<byte> utf8Bytes)

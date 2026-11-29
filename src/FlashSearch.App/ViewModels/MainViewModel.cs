@@ -177,6 +177,8 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
         }
     }
 
+    public bool IsDuplicatesMode => SelectedCategory == FileCategory.Duplicates;
+
     public FileCategory SelectedCategory
     {
         get => _selectedCategory;
@@ -186,6 +188,7 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
             {
                 _selectedCategory = value;
                 OnPropertyChanged(nameof(SelectedCategory));
+                OnPropertyChanged(nameof(IsDuplicatesMode));
                 TriggerSearch();
             }
         }
@@ -1391,8 +1394,11 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
         registry.Register(new CopyPathsStashPlugin());
         registry.Register(new FileHashBentoPlugin());
         registry.Register(new UnarchiveBentoPlugin());
+        registry.Register(new DuplicateFinderBentoPlugin());
         registry.Register(new OcrImageSearchPlugin(new WindowsMediaOcrExtractor()));
         registry.Register(new DocumentSummaryPlugin());
+        registry.Register(new SemanticFileSearchPlugin());
+        registry.Register(new FlashSearch.App.Plugins.DocumentContentAiPlugin());
         return registry;
     }
 
@@ -1400,7 +1406,7 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
     {
         try
         {
-            var candidatePaths = await GetCachedImageCandidatePathsAsync(token).ConfigureAwait(false);
+            var candidatePaths = await GetCachedAiCandidatePathsAsync(token).ConfigureAwait(false);
             var aiItems = await _pluginRegistry.QueryAiPluginsAsync(query, candidatePaths, aiEnabled: true, token).ConfigureAwait(false);
             if (token.IsCancellationRequested || aiItems.Count == 0) return;
 
@@ -1442,22 +1448,72 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
         }
     }
 
-    private string[] _cachedImagePaths = Array.Empty<string>();
-    private DateTime _imageCacheExpiresUtc = DateTime.MinValue;
+    private string[] _cachedAiCandidatePaths = Array.Empty<string>();
+    private DateTime _aiCacheExpiresUtc = DateTime.MinValue;
 
-    private async Task<string[]> GetCachedImageCandidatePathsAsync(CancellationToken token)
+    private async Task<string[]> GetCachedAiCandidatePathsAsync(CancellationToken token)
     {
-        if (DateTime.UtcNow < _imageCacheExpiresUtc && _cachedImagePaths.Length > 0)
+        if (DateTime.UtcNow < _aiCacheExpiresUtc && _cachedAiCandidatePaths.Length > 0)
         {
-            return _cachedImagePaths;
+            return _cachedAiCandidatePaths;
         }
 
         var imageQuery = new SearchQuery(string.Empty, FileCategory.Images, MaxResults: 24);
+        var generalQuery = new SearchQuery(string.Empty, FileCategory.All, MaxResults: 200);
         var imageCandidates = await Task.Run(() => _searchEngine.SearchAsync(imageQuery, token), token);
-        var paths = imageCandidates.Select(c => c.FullPath).ToArray();
-        _cachedImagePaths = paths;
-        _imageCacheExpiresUtc = DateTime.UtcNow.AddSeconds(5);
-        return paths;
+        var generalCandidates = await Task.Run(() => _searchEngine.SearchAsync(generalQuery, token), token);
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var paths = new List<string>(224);
+        foreach (var item in imageCandidates)
+        {
+            if (seen.Add(item.FullPath)) paths.Add(item.FullPath);
+        }
+        foreach (var item in generalCandidates)
+        {
+            if (!item.IsDirectory && seen.Add(item.FullPath)) paths.Add(item.FullPath);
+        }
+
+        _cachedAiCandidatePaths = paths.ToArray();
+        _aiCacheExpiresUtc = DateTime.UtcNow.AddSeconds(5);
+        return _cachedAiCandidatePaths;
+    }
+
+    public void ShowDuplicateResults(IReadOnlyList<string> duplicatePaths, string statusMessage)
+    {
+        Results.Clear();
+        foreach (string path in duplicatePaths)
+        {
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            long sizeBytes = 0;
+            DateTime modified = DateTime.MinValue;
+            try
+            {
+                var info = new FileInfo(path);
+                if (info.Exists)
+                {
+                    sizeBytes = info.Length;
+                    modified = info.LastWriteTime;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+
+            Results.Add(new SearchResultItem
+            {
+                Name = Path.GetFileName(path),
+                FullPath = path,
+                Extension = Path.GetExtension(path),
+                SizeBytes = sizeBytes,
+                LastModified = modified,
+                BadgeText = "DUP",
+                BadgeBrush = "#F59E0B"
+            });
+        }
+
+        SelectedResult = Results.FirstOrDefault();
+        OnPropertyChanged(nameof(HasResults));
+        OnPropertyChanged(nameof(EmptyResultsVisibility));
+        StatusText = statusMessage;
     }
 
     private void OnPropertyChanged(string propName)

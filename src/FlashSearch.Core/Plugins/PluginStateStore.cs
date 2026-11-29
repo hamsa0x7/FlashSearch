@@ -23,9 +23,7 @@ public sealed class PluginStateStore
 
     public PluginStateStore(string? filePath = null)
     {
-        _filePath = filePath ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "FlashSearch", "plugins-state.json");
+        _filePath = filePath ?? Services.FlashSearchPaths.GetDataFile("plugins-state.json");
         Load();
     }
 

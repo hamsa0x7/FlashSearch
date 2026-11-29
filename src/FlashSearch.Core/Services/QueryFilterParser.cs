@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using FlashSearch.Core.Models;
 
 namespace FlashSearch.Core.Services;
@@ -39,7 +40,15 @@ public sealed record ParsedQueryFilters(
     IReadOnlyList<string>? ExcludedTerms = null,
     QuerySortMode SortMode = QuerySortMode.Relevance,
     int? MaxDepth = null,
-    bool? EmptyOnly = null)
+    bool? EmptyOnly = null,
+    Regex? NameRegex = null,
+    bool ContentIsRegex = false,
+    bool ContentMultiline = false,
+    bool RespectGitIgnore = true,
+    Regex? WildcardRegex = null,
+    System.IO.FileAttributes? RequiredAttributes = null,
+    bool DuplicatesOnly = false,
+    IReadOnlyList<string>? OrTerms = null)
 {
     public bool HasPostFilters =>
         Extensions.Count > 0 ||
@@ -52,11 +61,23 @@ public sealed record ParsedQueryFilters(
         (DriveLetters is { Count: > 0 }) ||
         !string.IsNullOrEmpty(ParentDirTerm) ||
         MaxDepth.HasValue ||
-        EmptyOnly.HasValue;
+        EmptyOnly.HasValue ||
+        NameRegex is not null ||
+        WildcardRegex is not null ||
+        RequiredAttributes.HasValue ||
+        DuplicatesOnly;
 
     public bool MatchesItem(SearchResultItem item)
     {
-        if (Category != FileCategory.All && item.Category != Category)
+        if (Category != FileCategory.All &&
+            Category != FileCategory.Apps &&
+            Category != FileCategory.Duplicates &&
+            item.Category != Category)
+        {
+            return false;
+        }
+
+        if (Category == FileCategory.Apps && !IsAppExtension(item.Extension))
         {
             return false;
         }
@@ -196,8 +217,41 @@ public sealed record ParsedQueryFilters(
             }
         }
 
+        if (NameRegex is not null && !NameRegex.IsMatch(item.Name))
+        {
+            return false;
+        }
+
+        if (WildcardRegex is not null && !WildcardRegex.IsMatch(item.Name))
+        {
+            return false;
+        }
+
+        if (RequiredAttributes.HasValue)
+        {
+            try
+            {
+                var attrs = System.IO.File.GetAttributes(item.FullPath);
+                if ((attrs & RequiredAttributes.Value) != RequiredAttributes.Value)
+                {
+                    return false;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         return true;
     }
+
+    internal static bool IsAppExtension(string ext) =>
+        ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
+        ext.Equals(".lnk", StringComparison.OrdinalIgnoreCase) ||
+        ext.Equals(".appref-ms", StringComparison.OrdinalIgnoreCase) ||
+        ext.Equals(".msi", StringComparison.OrdinalIgnoreCase) ||
+        ext.Equals(".msix", StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>
@@ -229,6 +283,14 @@ public static class QueryFilterParser
         QuerySortMode sortMode = QuerySortMode.Relevance;
         int? maxDepth = null;
         bool? emptyOnly = null;
+        Regex? nameRegex = null;
+        bool contentIsRegex = false;
+        bool contentMultiline = false;
+        bool respectGitIgnore = true;
+        Regex? wildcardRegex = null;
+        System.IO.FileAttributes? requiredAttributes = null;
+        bool duplicatesOnly = baseCategory == FileCategory.Duplicates;
+        List<string>? orTerms = null;
 
         var parts = rawQuery.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         foreach (string part in parts)
@@ -278,6 +340,8 @@ public static class QueryFilterParser
                             "zip" or "archive" or "archives" => FileCategory.Archives,
                             "dir" or "folder" or "folders" => FileCategory.Folders,
                             "cloud" => FileCategory.Cloud,
+                            "app" or "apps" or "exe" => FileCategory.Apps,
+                            "dup" or "dupe" or "dupes" or "duplicate" or "duplicates" => FileCategory.Duplicates,
                             _ => category
                         };
                         continue;
@@ -348,6 +412,48 @@ public static class QueryFilterParser
                         contentTerms.Add(val);
                         continue;
 
+                    case "contentregex":
+                        contentIsRegex = true;
+                        contentTerms.Add(val);
+                        continue;
+
+                    case "regex":
+                        try
+                        {
+                            nameRegex = new Regex(val, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
+                        }
+                        catch (ArgumentException)
+                        {
+                            // Invalid regex falls back to literal term
+                            terms.Add(part);
+                        }
+                        continue;
+
+                    case "multiline":
+                        contentMultiline = val.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                                           val.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
+                                           val == "1";
+                        continue;
+
+                    case "noignore":
+                        respectGitIgnore = !(val.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                                             val.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
+                                             val == "1");
+                        continue;
+
+                    case "attrib":
+                    case "attr":
+                        requiredAttributes = ParseAttributes(val);
+                        continue;
+
+                    case "dupe":
+                    case "dup":
+                        duplicatesOnly = val.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                                         val.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
+                                         val == "1";
+                        if (duplicatesOnly) category = FileCategory.Duplicates;
+                        continue;
+
                     default:
                         if (TryParseDrivePrefix(key, out var parsedDrives))
                         {
@@ -370,10 +476,35 @@ public static class QueryFilterParser
             {
                 contentTerms.Add(part);
             }
+            else if (part is "|" or "OR")
+            {
+                // Boolean OR operator between adjacent terms
+                if (terms.Count > 0)
+                {
+                    orTerms ??= [];
+                    orTerms.Add(terms[^1]);
+                    terms.RemoveAt(terms.Count - 1);
+                }
+            }
+            else if (part.IndexOfAny(['*', '?']) >= 0)
+            {
+                wildcardRegex = WildcardToRegex(part);
+                string longestLiteral = ExtractLongestLiteralSegment(part);
+                if (!string.IsNullOrEmpty(longestLiteral))
+                {
+                    terms.Add(longestLiteral);
+                }
+            }
             else
             {
                 AddTermOrParentSplit(part, terms, ref parentDirTerm);
             }
+        }
+
+        if (orTerms is not null && terms.Count > 0)
+        {
+            orTerms.Add(terms[^1]);
+            terms.RemoveAt(terms.Count - 1);
         }
 
         string cleanQuery = string.Join(' ', terms);
@@ -394,7 +525,67 @@ public static class QueryFilterParser
             excludedTerms,
             sortMode,
             maxDepth,
-            emptyOnly);
+            emptyOnly,
+            nameRegex,
+            contentIsRegex,
+            contentMultiline,
+            respectGitIgnore,
+            wildcardRegex,
+            requiredAttributes,
+            duplicatesOnly,
+            orTerms);
+    }
+
+    private static System.IO.FileAttributes ParseAttributes(string val)
+    {
+        System.IO.FileAttributes attrs = 0;
+        foreach (char c in val.ToLowerInvariant())
+        {
+            attrs |= c switch
+            {
+                'h' => System.IO.FileAttributes.Hidden,
+                's' => System.IO.FileAttributes.System,
+                'r' => System.IO.FileAttributes.ReadOnly,
+                'a' => System.IO.FileAttributes.Archive,
+                _ => 0
+            };
+        }
+        return attrs;
+    }
+
+    private static Regex WildcardToRegex(string wildcard)
+    {
+        var sb = new System.Text.StringBuilder(wildcard.Length * 2 + 4);
+        sb.Append('^');
+        foreach (char c in wildcard)
+        {
+            sb.Append(c switch
+            {
+                '*' => ".*",
+                '?' => ".",
+                _ => Regex.Escape(c.ToString())
+            });
+        }
+        sb.Append('$');
+        return new Regex(sb.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
+    }
+
+    private static string ExtractLongestLiteralSegment(string wildcard)
+    {
+        string best = string.Empty;
+        int start = 0;
+        for (int i = 0; i <= wildcard.Length; i++)
+        {
+            if (i == wildcard.Length || wildcard[i] is '*' or '?')
+            {
+                if (i - start > best.Length)
+                {
+                    best = wildcard[start..i];
+                }
+                start = i + 1;
+            }
+        }
+        return best;
     }
 
     private static void AddTermOrParentSplit(string token, List<string> terms, ref string? parentDirTerm)

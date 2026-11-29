@@ -15,9 +15,7 @@ public sealed class StashSnapshotData
 
 internal static class StashStore
 {
-    private static readonly string StashPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "FlashSearch", "stash.json");
+    private static readonly string StashPath = FlashSearch.Core.Services.FlashSearchPaths.GetDataFile("stash.json");
 
     public static StashSnapshotData Load()
     {

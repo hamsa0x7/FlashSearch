@@ -64,8 +64,7 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
     private long _lastStartupCheckpoint;
     private readonly string? _frecencyPath;
     private readonly Dictionary<string, int> _launchCounts = new(StringComparer.OrdinalIgnoreCase);
-    private readonly string _settingsPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FlashSearch", "search-roots.json");
+    private readonly string _settingsPath = FlashSearchPaths.GetDataFile("search-roots.json");
     private Timer? _changeTimer;
     private bool _processingChanges;
     private bool _disposed;
@@ -148,14 +147,12 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
             }
             else if (_options.IndexDirectory is not null || _options.InitialRoots is null)
             {
-                _indexDirectory = _options.IndexDirectory ?? Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FlashSearch", "indexes");
+                _indexDirectory = _options.IndexDirectory ?? FlashSearchPaths.GetDataSubdirectory("indexes");
             }
 
             if (_options.LoadPersistedRoots && (_snapshotPath is not null || _indexDirectory is not null))
             {
-                _frecencyPath = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FlashSearch", "frecency.json");
+                _frecencyPath = FlashSearchPaths.GetDataFile("frecency.json");
                 LoadFrecency();
             }
         }
@@ -876,11 +873,21 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                 .ConfigureAwait(false);
         }
 
+        if (parsed.DuplicatesOnly || query.Category == FileCategory.Duplicates)
+        {
+            return await SearchDuplicatesAcrossIndexAsync(parsed, query.MaxResults, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        FileCategory arenaCategory = parsed.Category == FileCategory.Apps ? FileCategory.All : parsed.Category;
+        bool hasOrBranches = parsed.OrTerms is { Count: > 1 };
         var effectiveQuery = query with
         {
             RawQuery = parsed.CleanQuery,
-            Category = parsed.Category,
-            MaxResults = parsed.HasPostFilters ? Math.Clamp(query.MaxResults * 4, 500, 2_000) : query.MaxResults
+            Category = arenaCategory,
+            MaxResults = parsed.HasPostFilters || parsed.Category == FileCategory.Apps || hasOrBranches
+                ? Math.Clamp(query.MaxResults * 4, 500, 2_000)
+                : query.MaxResults
         };
 
         var windowsRoots = SearchRoots.ToArray();
@@ -896,15 +903,52 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
         if (activeVolumes.Length > 0)
         {
             bool isFilterOnly = string.IsNullOrWhiteSpace(effectiveQuery.RawQuery) && parsed.HasPostFilters;
-            int arenaBudget = parsed.SortMode == QuerySortMode.Relevance && !isFilterOnly
+            int arenaBudget = parsed.SortMode == QuerySortMode.Relevance
                 ? effectiveQuery.MaxResults
                 : Math.Max(effectiveQuery.MaxResults * 4, 2_000);
 
-            if (activeVolumes.Length == 1)
+            bool needsMetadataForFilter = parsed.MinSizeBytes.HasValue || parsed.MaxSizeBytes.HasValue ||
+                                          parsed.SortMode is QuerySortMode.Size or QuerySortMode.DateModified;
+            Func<SearchResultItem, SearchResultItem?>? filterTransform = isFilterOnly
+                ? item =>
+                {
+                    if (needsMetadataForFilter && item.MetadataDeferred)
+                    {
+                        item = ResolveDeferredMetadata(item) ?? item;
+                    }
+                    return parsed.MatchesItem(item) ? item : null;
+                }
+                : null;
+            IComparer<SearchResultItem>? sortComparer = isFilterOnly ? GetSortComparer(parsed.SortMode) : null;
+
+            Func<string, int>? launchLookup = _launchCounts.Count > 0 ? GetLaunchCount : null;
+            if (hasOrBranches)
+            {
+                var orSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var orMerged = new List<SearchResultItem>(arenaBudget);
+                foreach (string branch in parsed.OrTerms!)
+                {
+                    string branchQuery = string.IsNullOrWhiteSpace(effectiveQuery.RawQuery)
+                        ? branch
+                        : $"{branch} {effectiveQuery.RawQuery}";
+                    foreach (var vol in activeVolumes)
+                    {
+                        foreach (var hit in vol.Arena.Query(branchQuery, effectiveQuery.Category, arenaBudget, cancellationToken, launchLookup))
+                        {
+                            if (orSeen.Add(hit.FullPath))
+                            {
+                                orMerged.Add(hit);
+                            }
+                        }
+                    }
+                }
+                arenaItems = orMerged;
+            }
+            else if (activeVolumes.Length == 1)
             {
                 arenaItems = isFilterOnly
-                    ? activeVolumes[0].Arena.QueryUnfiltered(effectiveQuery.Category, arenaBudget, cancellationToken)
-                    : activeVolumes[0].Arena.Query(effectiveQuery.RawQuery, effectiveQuery.Category, arenaBudget, cancellationToken);
+                    ? activeVolumes[0].Arena.QueryUnfiltered(effectiveQuery.Category, effectiveQuery.MaxResults, cancellationToken, filterTransform, sortComparer)
+                    : activeVolumes[0].Arena.Query(effectiveQuery.RawQuery, effectiveQuery.Category, arenaBudget, cancellationToken, launchLookup);
             }
             else
             {
@@ -912,13 +956,13 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                 foreach (var vol in activeVolumes)
                 {
                     merged.AddRange(isFilterOnly
-                        ? vol.Arena.QueryUnfiltered(effectiveQuery.Category, arenaBudget, cancellationToken)
-                        : vol.Arena.Query(effectiveQuery.RawQuery, effectiveQuery.Category, arenaBudget, cancellationToken));
+                        ? vol.Arena.QueryUnfiltered(effectiveQuery.Category, effectiveQuery.MaxResults, cancellationToken, filterTransform, sortComparer)
+                        : vol.Arena.Query(effectiveQuery.RawQuery, effectiveQuery.Category, arenaBudget, cancellationToken, launchLookup));
                 }
                 arenaItems = merged;
             }
 
-            if (parsed.HasPostFilters)
+            if (!isFilterOnly && (parsed.HasPostFilters || parsed.Category == FileCategory.Apps))
             {
                 if (parsed.MinSizeBytes.HasValue || parsed.MaxSizeBytes.HasValue)
                 {
@@ -950,8 +994,11 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
             var providerStartedAt = Stopwatch.GetTimestamp();
             try
             {
+                var providerQuery = parsed.SortMode == QuerySortMode.Relevance
+                    ? effectiveQuery
+                    : effectiveQuery with { MaxResults = Math.Max(effectiveQuery.MaxResults * 4, 2_000) };
                 providerTask = Task.Run(
-                    () => SearchWindowsResultsAsync(effectiveQuery, windowsRoots, providerCancellation.Token),
+                    () => SearchWindowsResultsAsync(providerQuery, windowsRoots, providerCancellation.Token),
                     CancellationToken.None);
 
                 var providerDeadline = Task.Delay(WindowsSearchProviderBudget, cancellationToken);
@@ -988,7 +1035,7 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
             indexedItems = indexedItems.Where(parsed.MatchesItem).ToList();
         }
 
-        if (HasFullUniqueResultPage(indexedItems, query.MaxResults))
+        if (parsed.SortMode == QuerySortMode.Relevance && HasFullUniqueResultPage(indexedItems, query.MaxResults))
         {
             return await ResolveFinalResultsAsync(
                 indexedItems.Take(query.MaxResults).ToArray(), cancellationToken).ConfigureAwait(false);
@@ -1087,13 +1134,7 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
             }
         }
 
-        if (_launchCounts.Count > 0 && results.Count > 1 && parsed.SortMode == QuerySortMode.Relevance)
-        {
-            results = results
-                .OrderByDescending(item => GetLaunchCount(item.FullPath))
-                .ToList();
-        }
-
+        // Frecency is applied with bounded tie-breaking inside SearchArena via SmithWatermanScorer.
         var finalResults = await ResolveFinalResultsAsync(results, cancellationToken).ConfigureAwait(false);
         return parsed.SortMode switch
         {
@@ -1335,6 +1376,15 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
             BadgeBrush = entry.IsDirectory ? "#D7A83E" : GetBadgeBrush(category)
         };
     }
+
+    private static IComparer<SearchResultItem>? GetSortComparer(QuerySortMode sortMode) => sortMode switch
+    {
+        QuerySortMode.Name => Comparer<SearchResultItem>.Create((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase)),
+        QuerySortMode.Size => Comparer<SearchResultItem>.Create((a, b) => b.SizeBytes.CompareTo(a.SizeBytes)),
+        QuerySortMode.DateModified => Comparer<SearchResultItem>.Create((a, b) => b.LastModified.CompareTo(a.LastModified)),
+        QuerySortMode.Path => Comparer<SearchResultItem>.Create((a, b) => string.Compare(a.FullPath, b.FullPath, StringComparison.OrdinalIgnoreCase)),
+        _ => null
+    };
 
     private static bool IsPathInsideAnyRoot(string path, IEnumerable<string> roots)
     {
@@ -2870,11 +2920,10 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
             candidates = candidates.Where(parsed.MatchesItem).ToList();
         }
 
+        var gitIgnore = parsed.RespectGitIgnore ? new GitIgnoreMatcher() : null;
         var matched = await Task.Run(() =>
         {
             var hits = new List<SearchResultItem>(Math.Min(maxResults, 64));
-            var needle = System.Text.Encoding.UTF8.GetBytes(term.ToLowerInvariant());
-            var firstByteTargets = SimdContentScanner.FirstByteTargets(needle[0]);
             var parallelOptions = new ParallelOptions
             {
                 CancellationToken = cancellationToken,
@@ -2891,23 +2940,25 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                     var item = candidates[start + offset];
                     matchedBatch[offset] = null;
                     if (!IsContentSearchableExtension(item.Extension) || IsExcluded(item.FullPath) ||
+                        (gitIgnore is not null && gitIgnore.IsIgnored(item.FullPath, isDirectory: false)) ||
                         !_aclChecker.CanCurrentUserAccess(item.FullPath))
                     {
                         return;
                     }
                     try
                     {
-                        if (SimdContentScanner.TryFindFirstMatchWithSnippet(
+                        var occurrences = SimdContentScanner.FindAllMatches(
                             item.FullPath,
-                            needle,
-                            maxSearchableBytes,
-                            firstByteTargets,
+                            term,
                             parsed.ContentEncoding,
-                            out int lineNumber,
-                            out string before,
-                            out string matchText,
-                            out string after))
+                            isRegex: parsed.ContentIsRegex,
+                            multiline: parsed.ContentMultiline,
+                            maxFileBytes: maxSearchableBytes,
+                            maxMatchesPerFile: 50);
+
+                        if (occurrences.Count > 0)
                         {
+                            var first = occurrences[0];
                             matchedBatch[offset] = new SearchResultItem
                             {
                                 Name = item.Name,
@@ -2921,10 +2972,13 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                                 Category = item.Category,
                                 BadgeText = item.BadgeText,
                                 BadgeBrush = item.BadgeBrush,
-                                ContentLineNumber = lineNumber,
-                                ContentSnippetBefore = before,
-                                ContentMatchText = matchText,
-                                ContentSnippetAfter = after
+                                ContentLineNumber = first.LineNumber,
+                                ContentColumnNumber = first.ColumnNumber,
+                                ContentOccurrenceCount = occurrences.Count,
+                                ContentOccurrences = occurrences,
+                                ContentSnippetBefore = first.Before,
+                                ContentMatchText = first.MatchText,
+                                ContentSnippetAfter = first.After
                             };
                         }
                     }
@@ -2943,6 +2997,86 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
         }, cancellationToken).ConfigureAwait(false);
 
         return await ResolveFinalResultsAsync(matched, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<IReadOnlyList<SearchResultItem>> SearchDuplicatesAcrossIndexAsync(
+        ParsedQueryFilters parsed,
+        int maxResults,
+        CancellationToken cancellationToken)
+    {
+        VolumeArenaState[] activeVolumes;
+        lock (_sync)
+        {
+            activeVolumes = _volumes.Values.Where(v => v.Arena.Count > 0).ToArray();
+        }
+
+        var candidatePaths = new List<string>();
+        foreach (var vol in activeVolumes)
+        {
+            candidatePaths.AddRange(vol.Arena.CollectDuplicateSizeCandidates(
+                minSizeBytes: Math.Max(1, parsed.MinSizeBytes ?? 1),
+                maxCandidates: 5_000));
+        }
+
+        if (candidatePaths.Count < 2)
+        {
+            return Array.Empty<SearchResultItem>();
+        }
+
+        var groups = await DuplicateFinderService.FindDuplicatesAsync(
+            candidatePaths,
+            minFileSizeBytes: Math.Max(1, parsed.MinSizeBytes ?? 1),
+            cancellationToken).ConfigureAwait(false);
+
+        var results = new List<SearchResultItem>(Math.Min(maxResults, 256));
+        string filterTerm = parsed.CleanQuery;
+        foreach (var group in groups.OrderByDescending(g => g.ReclaimableBytes))
+        {
+            // Keep the shortest/oldest canonical path; mark additional copies as DEL
+            var orderedPaths = group.FilePaths
+                .OrderBy(p => p.Length)
+                .ThenBy(p => p, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            for (int idx = 0; idx < orderedPaths.Length; idx++)
+            {
+                string path = orderedPaths[idx];
+                cancellationToken.ThrowIfCancellationRequested();
+                if (IsExcluded(path) || !_aclChecker.CanCurrentUserAccess(path)) continue;
+
+                string name = Path.GetFileName(path);
+                if (!string.IsNullOrEmpty(filterTerm) &&
+                    !name.Contains(filterTerm, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                bool isKeep = idx == 0;
+                var item = new SearchResultItem
+                {
+                    Name = name,
+                    FullPath = path,
+                    Extension = Path.GetExtension(path),
+                    SizeBytes = group.FileSizeBytes,
+                    Category = FileCategory.Duplicates,
+                    BadgeText = isKeep ? "KEEP" : "DEL",
+                    BadgeBrush = isKeep ? "#10B981" : "#EF4444"
+                };
+
+                if (parsed.HasPostFilters && !parsed.MatchesItem(item))
+                {
+                    continue;
+                }
+
+                results.Add(item);
+                if (results.Count >= maxResults)
+                {
+                    return results;
+                }
+            }
+        }
+
+        return results;
     }
 
     private void ReportProgress(SearchIndexProgress progress) => ProgressChanged?.Invoke(progress);

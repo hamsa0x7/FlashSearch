@@ -26,8 +26,7 @@ public sealed class WasmPluginCatalog
         _runtime = runtime ?? new WasmPluginRuntime();
     }
 
-    public static string DefaultPluginDirectory => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FlashSearch", "Plugins");
+    public static string DefaultPluginDirectory => Services.FlashSearchPaths.GetDataSubdirectory("Plugins");
 
     public WasmPluginDiscoveryResult DiscoverDefault() => Discover(DefaultPluginDirectory);
 

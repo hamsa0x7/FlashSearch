@@ -18,6 +18,7 @@ public sealed class AppUserSettings
     public bool IsAiFeaturesEnabled { get; set; }
     public bool PersistStashAcrossRestarts { get; set; } = true;
     public bool AlwaysOnTop { get; set; }
+    public bool SlideOverPreviewInActionPane { get; set; } = true;
     public string Theme { get; set; } = "Midnight Slate";
     public uint HotKeyModifiers { get; set; } = 0x0003; // ModControl (2) | ModAlt (1)
     public uint HotKeyVirtualKey { get; set; } = 0x20; // VK_SPACE
@@ -29,9 +30,7 @@ public sealed class AppUserSettings
 
 internal static class AppSettingsStore
 {
-    private static readonly string SettingsPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "FlashSearch", "app-settings.json");
+    private static readonly string SettingsPath = FlashSearch.Core.Services.FlashSearchPaths.GetDataFile("app-settings.json");
 
     private static AppUserSettings? _current;
 

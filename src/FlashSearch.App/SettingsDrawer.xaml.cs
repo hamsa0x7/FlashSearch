@@ -51,6 +51,7 @@ public partial class SettingsDrawer : UserControl
         UseNativeShellMenuCheckBox.IsChecked = appSettings.UseNativeShellContextMenu;
         PersistStashCheckBox.IsChecked = appSettings.PersistStashAcrossRestarts;
         AlwaysOnTopCheckBox.IsChecked = appSettings.AlwaysOnTop;
+        SlideOverPreviewCheckBox.IsChecked = appSettings.SlideOverPreviewInActionPane;
         _hotKeyModifiers = appSettings.HotKeyModifiers != 0 ? appSettings.HotKeyModifiers : 0x0003u;
         _hotKeyVirtualKey = appSettings.HotKeyVirtualKey != 0 ? appSettings.HotKeyVirtualKey : 0x20u;
         _hotKeyDisplay = !string.IsNullOrWhiteSpace(appSettings.HotKeyDisplay) ? appSettings.HotKeyDisplay : "Ctrl+Alt+Space";
@@ -213,6 +214,7 @@ public partial class SettingsDrawer : UserControl
             IsAiFeaturesEnabled = current.IsAiFeaturesEnabled,
             PersistStashAcrossRestarts = persistStash,
             AlwaysOnTop = AlwaysOnTopCheckBox.IsChecked == true,
+            SlideOverPreviewInActionPane = SlideOverPreviewCheckBox.IsChecked == true,
             Theme = selectedTheme,
             HotKeyModifiers = _hotKeyModifiers,
             HotKeyVirtualKey = _hotKeyVirtualKey,

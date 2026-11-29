@@ -224,6 +224,80 @@ public sealed class SemanticVectorIndex : IDisposable
         return result;
     }
 
+    /// <summary>
+    /// Computes a deterministic, L2-normalized dense embedding using signed character-trigram
+    /// and word-token feature hashing so SemanticVectorIndex can operate without external ML runtimes.
+    /// </summary>
+    public static float[] ComputeTextEmbedding(string text, int dimensions = 384)
+    {
+        if (dimensions <= 0) throw new ArgumentOutOfRangeException(nameof(dimensions));
+        var vec = new float[dimensions];
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return vec;
+        }
+
+        string norm = text.Trim().ToLowerInvariant();
+
+        // Word-level features (higher weight)
+        int start = -1;
+        for (int i = 0; i <= norm.Length; i++)
+        {
+            bool isWord = i < norm.Length && char.IsLetterOrDigit(norm[i]);
+            if (isWord && start < 0)
+            {
+                start = i;
+            }
+            else if (!isWord && start >= 0)
+            {
+                if (i - start >= 2)
+                {
+                    ProjectFeature(norm.AsSpan(start, i - start), 2.0f, vec);
+                }
+                start = -1;
+            }
+        }
+
+        // Character trigram features for morphological / substring similarity
+        if (norm.Length >= 3)
+        {
+            for (int i = 0; i <= norm.Length - 3; i++)
+            {
+                ProjectFeature(norm.AsSpan(i, 3), 1.0f, vec);
+            }
+        }
+
+        double normSq = 0;
+        for (int i = 0; i < vec.Length; i++)
+        {
+            normSq += vec[i] * vec[i];
+        }
+
+        if (normSq > 0)
+        {
+            float invNorm = (float)(1.0 / Math.Sqrt(normSq));
+            for (int i = 0; i < vec.Length; i++)
+            {
+                vec[i] *= invNorm;
+            }
+        }
+
+        return vec;
+    }
+
+    private static void ProjectFeature(ReadOnlySpan<char> feature, float weight, float[] vec)
+    {
+        ulong h = 14695981039346656037UL;
+        for (int i = 0; i < feature.Length; i++)
+        {
+            h = (h ^ feature[i]) * 1099511628211UL;
+        }
+
+        int bucket = (int)(h % (ulong)vec.Length);
+        float sign = ((h >> 63) & 1UL) == 0 ? 1.0f : -1.0f;
+        vec[bucket] += sign * weight;
+    }
+
     public void Dispose()
     {
         lock (_lock)

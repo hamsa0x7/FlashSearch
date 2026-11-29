@@ -12,6 +12,7 @@ internal static class NativeShellContextMenu
     private const uint MenuCommandFirst = 1;
     private const uint MenuCommandLast = 0x7FFF;
     private const uint MenuFlags = 0x00000000;
+    private const uint CmfExtendedVerbs = 0x00000100;
     private const uint TrackRightButton = 0x0002;
     private const uint TrackReturnCommand = 0x0100;
     private const int WmInitMenuPopup = 0x0117;
@@ -20,29 +21,78 @@ internal static class NativeShellContextMenu
     private const int WmMenuChar = 0x0120;
     private static readonly TimeSpan ShellComCallTimeoutBudget = TimeSpan.FromSeconds(3);
 
-    public static bool TryShow(IntPtr owner, string path)
+    public static bool TryShow(IntPtr owner, string path, bool extendedVerbs = false)
+        => TryShow(owner, new[] { path }, extendedVerbs);
+
+    public static bool TryShow(IntPtr owner, IReadOnlyList<string> paths, bool extendedVerbs = false)
     {
-        IntPtr itemIdList = IntPtr.Zero;
+        if (paths.Count == 0)
+        {
+            return false;
+        }
+
+        var itemIdLists = new List<IntPtr>();
+        var parentFolders = new List<IShellFolder>();
+        var childIdLists = new List<IntPtr>();
         IntPtr menu = IntPtr.Zero;
-        IShellFolder? parentFolder = null;
         IContextMenu? contextMenu = null;
         HwndSource? source = null;
         HwndSourceHook? hook = null;
         try
         {
-            if (SHParseDisplayName(path, IntPtr.Zero, out itemIdList, 0, out _) < 0 || itemIdList == IntPtr.Zero)
+            var parentIdentity = IntPtr.Zero;
+            foreach (var path in paths.Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                return false;
+                if (string.IsNullOrWhiteSpace(path)) continue;
+                if (SHParseDisplayName(path, IntPtr.Zero, out var pidl, 0, out _) < 0 || pidl == IntPtr.Zero)
+                {
+                    if (childIdLists.Count == 0) return false;
+                    continue;
+                }
+
+                var shellFolderId = ShellFolderId;
+                if (SHBindToParent(pidl, ref shellFolderId, out var pf, out var childPidl) < 0 ||
+                    pf is null || childPidl == IntPtr.Zero)
+                {
+                    Marshal.FreeCoTaskMem(pidl);
+                    if (childIdLists.Count == 0) return false;
+                    continue;
+                }
+
+                if (parentIdentity == IntPtr.Zero)
+                {
+                    parentIdentity = Marshal.GetIUnknownForObject(pf);
+                }
+                else
+                {
+                    var currentIdentity = Marshal.GetIUnknownForObject(pf);
+                    var sameParent = currentIdentity == parentIdentity;
+                    Marshal.Release(currentIdentity);
+                    if (!sameParent)
+                    {
+                        ReleaseComObject(pf);
+                        Marshal.FreeCoTaskMem(pidl);
+                        continue;
+                    }
+                }
+
+                itemIdLists.Add(pidl);
+                parentFolders.Add(pf);
+                childIdLists.Add(childPidl);
             }
 
-            var shellFolderId = ShellFolderId;
-            if (SHBindToParent(itemIdList, ref shellFolderId, out parentFolder, out var childIdList) < 0 || childIdList == IntPtr.Zero)
+            if (parentIdentity != IntPtr.Zero)
+            {
+                Marshal.Release(parentIdentity);
+            }
+
+            if (parentFolders.Count == 0 || childIdLists.Count == 0)
             {
                 return false;
             }
 
             var contextMenuId = ContextMenuId;
-            if (parentFolder.GetUIObjectOf(owner, 1, new[] { childIdList }, ref contextMenuId, IntPtr.Zero, out contextMenu) < 0 || contextMenu is null)
+            if (parentFolders[0].GetUIObjectOf(owner, (uint)childIdLists.Count, childIdLists.ToArray(), ref contextMenuId, IntPtr.Zero, out contextMenu) < 0 || contextMenu is null)
             {
                 return false;
             }
@@ -53,10 +103,11 @@ internal static class NativeShellContextMenu
                 return false;
             }
 
+            uint queryFlags = MenuFlags | (extendedVerbs ? CmfExtendedVerbs : 0u);
             int queryResult;
             using (new ShellComCallTimeout(ShellComCallTimeoutBudget))
             {
-                queryResult = contextMenu.QueryContextMenu(menu, 0, MenuCommandFirst, MenuCommandLast, MenuFlags);
+                queryResult = contextMenu.QueryContextMenu(menu, 0, MenuCommandFirst, MenuCommandLast, queryFlags);
             }
 
             if (queryResult < 0)
@@ -119,9 +170,15 @@ internal static class NativeShellContextMenu
             }
 
             if (menu != IntPtr.Zero) _ = DestroyMenu(menu);
-            if (itemIdList != IntPtr.Zero) Marshal.FreeCoTaskMem(itemIdList);
+            foreach (var pidl in itemIdLists)
+            {
+                if (pidl != IntPtr.Zero) Marshal.FreeCoTaskMem(pidl);
+            }
             ReleaseComObject(contextMenu);
-            ReleaseComObject(parentFolder);
+            foreach (var pf in parentFolders)
+            {
+                ReleaseComObject(pf);
+            }
         }
     }
 

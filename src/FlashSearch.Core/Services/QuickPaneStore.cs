@@ -33,10 +33,7 @@ public sealed class QuickPaneStore
 
     public QuickPaneStore(string? filePath = null)
     {
-        _filePath = filePath ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "FlashSearch",
-            "quick-pane.json");
+        _filePath = filePath ?? FlashSearchPaths.GetDataFile("quick-pane.json");
         Load();
     }
 

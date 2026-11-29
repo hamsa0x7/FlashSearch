@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using FlashSearch.Core.Models;
 using FlashSearch.Core.Services;
 using SharpCompress.Archives;
 using SharpCompress.Common;
@@ -209,5 +210,57 @@ public sealed class UnarchiveBentoPlugin : IBentoActionPlugin
             true,
             $"Extracted {extractedRoots.Count} archive(s).",
             extractedRoots));
+    }
+}
+
+public sealed class DuplicateFinderBentoPlugin : IBentoActionPlugin
+{
+    public PluginDescriptor Descriptor { get; } = new(
+        Id: "builtin.bento.duplicates",
+        Name: "Duplicate File Finder",
+        Version: "1.0.0",
+        Description: "Finds byte-identical duplicate files using 3-stage FNV-1a + byte verification and reports reclaimable space.",
+        Category: PluginCategory.BentoAction);
+
+    public string ActionLabel => "Find duplicates";
+
+    public async Task<PluginActionResult> ExecuteAsync(
+        IReadOnlyList<string> filePaths,
+        string? destinationPath = null,
+        CancellationToken cancellationToken = default)
+    {
+        var expanded = new List<string>();
+        foreach (string path in filePaths)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Directory.Exists(path))
+            {
+                expanded.AddRange(Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories));
+            }
+            else if (File.Exists(path))
+            {
+                expanded.Add(path);
+            }
+        }
+
+        if (expanded.Count < 2)
+        {
+            return new PluginActionResult(false, "Select at least two files or a folder to scan for duplicates.");
+        }
+
+        var groups = await DuplicateFinderService.FindDuplicatesAsync(expanded, minFileSizeBytes: 1, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (groups.Count == 0)
+        {
+            return new PluginActionResult(true, "No duplicate files found.");
+        }
+
+        long totalReclaimable = groups.Sum(g => g.ReclaimableBytes);
+        var duplicatePaths = groups.SelectMany(g => g.FilePaths).ToArray();
+        return new PluginActionResult(
+            true,
+            $"Found {groups.Count} duplicate group{(groups.Count == 1 ? string.Empty : "s")} ({SearchResultItem.FormatFileSize(totalReclaimable)} reclaimable).",
+            duplicatePaths);
     }
 }

@@ -12,7 +12,9 @@ public enum FileCategory
     Archives,
     Folders,
     Cloud,
-    Other
+    Other,
+    Apps,
+    Duplicates
 }
 
 public class SearchResultItem
@@ -75,11 +77,18 @@ public class SearchResultItem
     public string BadgeBrush { get; set; } = "#3B82F6";
 
     public int ContentLineNumber { get; set; }
+    public int ContentColumnNumber { get; set; }
+    public int ContentOccurrenceCount { get; set; }
+    public IReadOnlyList<Services.ContentMatchOccurrence>? ContentOccurrences { get; set; }
     public string ContentSnippetBefore { get; set; } = string.Empty;
     public string ContentMatchText { get; set; } = string.Empty;
     public string ContentSnippetAfter { get; set; } = string.Empty;
     public bool HasContentMatch => ContentLineNumber > 0 && !string.IsNullOrEmpty(ContentMatchText);
-    public string ContentLineLabel => ContentLineNumber > 0 ? $"L{ContentLineNumber}: " : string.Empty;
+    public string ContentLineLabel => ContentLineNumber > 0
+        ? (ContentOccurrenceCount > 1
+            ? $"L{ContentLineNumber}:C{Math.Max(1, ContentColumnNumber)} ({ContentOccurrenceCount} hits): "
+            : $"L{ContentLineNumber}: ")
+        : string.Empty;
 
     public static string FormatFileSize(long bytes)
     {

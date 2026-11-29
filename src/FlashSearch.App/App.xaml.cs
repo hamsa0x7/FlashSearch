@@ -13,9 +13,7 @@ namespace FlashSearch.App;
 /// </summary>
 public partial class App : Application
 {
-    private static readonly string DebugLogPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "FlashSearch", "Logs", "FlashSearch_Debug.log");
+    private static readonly string DebugLogPath = FlashSearch.Core.Services.FlashSearchPaths.GetDataSubdirectory("Logs", "FlashSearch_Debug.log");
     private Mutex? _singleInstanceMutex;
 
     internal static void WriteDebugLog(string source, string msg)

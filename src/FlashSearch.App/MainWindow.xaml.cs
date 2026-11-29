@@ -33,8 +33,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private const int DbtDeviceRemoveComplete = 0x8004;
     private const int DbtDevTypVolume = 0x00000002;
     private readonly bool _useMockSearch;
-    private readonly string _actionSettingsPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FlashSearch", "action-settings.json");
+    private readonly string _actionSettingsPath = FlashSearchPaths.GetDataFile("action-settings.json");
     private readonly PluginWorkerClient _pluginWorkerClient = new();
     private readonly WindowsShareSheet _windowsShareSheet = new();
     private DriveActionSettings _actionSettings = new();
@@ -207,6 +206,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         if (message == WmHotKey && wParam.ToInt32() == HotKeyId)
         {
+            FileDialogBridge.CaptureActiveFileDialog(handle);
             if (!IsVisible)
             {
                 Show();
@@ -222,6 +222,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             SearchTextBox.Focus();
             Keyboard.Focus(SearchTextBox);
             handled = true;
+        }
+        else if (TaskbarAnchorHelper.IsTaskbarCreatedMessage(message) && _isTaskbarAnchored)
+        {
+            if (TaskbarAnchorHelper.TryComputeTaskbarAnchoredBounds(ActualWidth > 0 ? ActualWidth : Width, ActualHeight > 0 ? ActualHeight : Height, out double left, out double top))
+            {
+                Left = left;
+                Top = top;
+            }
         }
         else if (message == WmQueryEndSession)
         {
@@ -812,6 +820,45 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 
+    private async void OnFindDuplicatesClick(object sender, RoutedEventArgs e)
+    {
+        var plugin = ViewModel.PluginRegistry.FindById<IBentoActionPlugin>("builtin.bento.duplicates");
+        if (plugin is null || !ViewModel.PluginRegistry.IsEnabled(plugin.Descriptor.Id))
+        {
+            ViewModel.StatusText = "Duplicate File Finder plugin is disabled.";
+            return;
+        }
+
+        var files = ViewModel.StashedItems.Select(s => s.FullPath).ToArray();
+        if (files.Length < 2)
+        {
+            var dialog = new OpenFolderDialog
+            {
+                Title = "Choose folder to scan for duplicate files"
+            };
+            if (dialog.ShowDialog(this) != true || string.IsNullOrWhiteSpace(dialog.FolderName))
+            {
+                return;
+            }
+            files = [dialog.FolderName];
+        }
+
+        try
+        {
+            ViewModel.StatusText = "Scanning for duplicate files...";
+            var result = await plugin.ExecuteAsync(files);
+            ViewModel.StatusText = result.Message;
+            if (result.Success && result.OutputPaths is { Count: > 0 } dupes)
+            {
+                ViewModel.ShowDuplicateResults(dupes, result.Message);
+            }
+        }
+        catch (Exception ex)
+        {
+            ViewModel.StatusText = $"Duplicate scan failed: {ex.Message}";
+        }
+    }
+
     private async void OnFlattenStashPluginClick(object sender, RoutedEventArgs e)
     {
         var files = ViewModel.StashedItems.Select(s => s.FullPath).ToArray();
@@ -899,11 +946,18 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             var summary = await ViewModel.PluginRegistry.SummarizeWithAiAsync(item.FullPath, aiEnabled: true);
             if (string.IsNullOrWhiteSpace(summary))
             {
-                MessageBox.Show(this, "No text or summary could be extracted from this file.", "Quick Summary", MessageBoxButton.OK, MessageBoxImage.Information);
+                ViewModel.StatusText = "No text or summary could be extracted from this file.";
                 return;
             }
 
-            MessageBox.Show(this, summary, $"Quick Summary — {item.Name}", MessageBoxButton.OK, MessageBoxImage.Information);
+            InlinePreviewTitle.Text = $"Quick Summary — {item.Name}";
+            InlinePreviewText.Text = summary;
+            InlinePreviewText.Visibility = Visibility.Visible;
+            InlinePreviewImage.Visibility = Visibility.Collapsed;
+            InlinePreviewMarkdown.Visibility = Visibility.Collapsed;
+            InlinePreviewStatus.Text = "AI Quick Summary (TF-IDF)";
+            SlideOverPreviewPanel.Visibility = Visibility.Visible;
+            ViewModel.StatusText = $"Summary ready for {item.Name}.";
         }
         catch (Exception ex)
         {
@@ -946,7 +1000,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             var settings = AppSettingsStore.Current;
             if (settings.UseNativeShellContextMenu)
             {
-                e.Handled = NativeShellContextMenu.TryShow(new WindowInteropHelper(this).Handle, item.FullPath);
+                var selectedPaths = ResultsListView.SelectedItems.OfType<SearchResultItem>().Select(x => x.FullPath).ToArray();
+                if (selectedPaths.Length == 0) selectedPaths = [item.FullPath];
+                bool extended = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+                e.Handled = NativeShellContextMenu.TryShow(new WindowInteropHelper(this).Handle, selectedPaths, extended);
                 return;
             }
 
@@ -958,6 +1015,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                     openAtLineItem.Header = item.HasContentMatch
                         ? $"Open at line {item.ContentLineNumber}"
                         : "Open at line";
+                }
+
+                if (menu.Items.OfType<MenuItem>().FirstOrDefault(m => m.Name == "SendToFileDialogMenuItem") is { } dialogItem)
+                {
+                    dialogItem.Visibility = FileDialogBridge.HasActiveFileDialog ? Visibility.Visible : Visibility.Collapsed;
                 }
 
                 for (int i = menu.Items.Count - 1; i >= 0; i--)
@@ -1038,9 +1100,54 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private void OnShowNativeShellMenuClick(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.SelectedResult is { } item)
+        var selectedPaths = ResultsListView.SelectedItems.OfType<SearchResultItem>().Select(x => x.FullPath).ToArray();
+        if (selectedPaths.Length == 0 && ViewModel.SelectedResult is { } item)
         {
-            NativeShellContextMenu.TryShow(new WindowInteropHelper(this).Handle, item.FullPath);
+            selectedPaths = [item.FullPath];
+        }
+        if (selectedPaths.Length > 0)
+        {
+            bool extended = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+            NativeShellContextMenu.TryShow(new WindowInteropHelper(this).Handle, selectedPaths, extended);
+        }
+    }
+
+    private bool _isTaskbarAnchored;
+
+    private void OnToggleTaskbarAnchorClick(object sender, RoutedEventArgs e)
+    {
+        _isTaskbarAnchored = !_isTaskbarAnchored;
+        if (_isTaskbarAnchored)
+        {
+            if (TaskbarAnchorHelper.TryComputeTaskbarAnchoredBounds(ActualWidth > 0 ? ActualWidth : Width, ActualHeight > 0 ? ActualHeight : Height, out double left, out double top))
+            {
+                Left = left;
+                Top = top;
+                ViewModel.StatusText = "Anchored above Windows taskbar.";
+            }
+        }
+        else
+        {
+            PlaceNearCursor(new WindowInteropHelper(this).Handle);
+            ViewModel.StatusText = "Returned to cursor-aware floating launcher.";
+        }
+    }
+
+    private void OnSendToFileDialogClick(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.SelectedResult is not { } item)
+        {
+            return;
+        }
+
+        if (FileDialogBridge.TryNavigateActiveDialog(item.FullPath))
+        {
+            ViewModel.StatusText = $"Sent '{item.Name}' to active File Dialog.";
+            Hide();
+        }
+        else
+        {
+            ViewModel.StatusText = "No active Windows Open/Save dialog found.";
         }
     }
 
@@ -1102,13 +1209,221 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         if (ViewModel.SelectedResult is { } item)
         {
+            if (AppSettingsStore.Current.SlideOverPreviewInActionPane && ViewModel.IsActionCanvasVisible)
+            {
+                _ = ShowInlinePreviewAsync(item);
+                return;
+            }
             if (FilePreviewerAdapter.TryPreviewExternal(item.FullPath))
             {
                 return;
             }
-            var preview = new PreviewWindow(item.FullPath) { Owner = this };
+            var preview = new PreviewWindow(item.FullPath, item.ContentOccurrences) { Owner = this };
             preview.Show();
         }
+    }
+
+    private CancellationTokenSource? _inlinePreviewCts;
+    private SearchResultItem? _inlinePreviewItem;
+
+    private void OnResultsSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!AppSettingsStore.Current.SlideOverPreviewInActionPane || !ViewModel.IsActionCanvasVisible)
+        {
+            return;
+        }
+
+        if (ViewModel.SelectedResult is { } item && !item.IsDirectory)
+        {
+            _ = ShowInlinePreviewAsync(item);
+        }
+    }
+
+    private async Task ShowInlinePreviewAsync(SearchResultItem item)
+    {
+        _inlinePreviewCts?.Cancel();
+        _inlinePreviewCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _inlinePreviewCts = cts;
+        _inlinePreviewItem = item;
+
+        InlinePreviewTitle.Text = item.Name;
+        InlinePreviewStatus.Text = "Loading preview…";
+        InlinePreviewText.Visibility = Visibility.Visible;
+        InlinePreviewImage.Visibility = Visibility.Collapsed;
+        InlinePreviewMarkdown.Visibility = Visibility.Collapsed;
+        InlinePreviewText.Text = string.Empty;
+
+        if (SlideOverPreviewPanel.Visibility != Visibility.Visible)
+        {
+            SlideOverPreviewPanel.Visibility = Visibility.Visible;
+            var slide = new DoubleAnimation(24, 0, TimeSpan.FromMilliseconds(160))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            SlideOverPreviewTransform.BeginAnimation(TranslateTransform.XProperty, slide);
+        }
+
+        try
+        {
+            string ext = System.IO.Path.GetExtension(item.FullPath);
+            if (PreviewWindow.IsArchiveExtension(ext))
+            {
+                string peek = await Task.Run(() => PreviewWindow.BuildArchivePeek(item.FullPath), cts.Token);
+                if (cts.IsCancellationRequested) return;
+                InlinePreviewText.Text = peek;
+                InlinePreviewStatus.Text = "Archive peek · source handle closed";
+                return;
+            }
+
+            if (ext.Equals(".pdf", StringComparison.OrdinalIgnoreCase) || PreviewWindow.IsMediaExtension(ext))
+            {
+                InlinePreviewText.Text = $"Rich {ext.ToUpperInvariant().TrimStart('.')} preview is available in the Pop-out viewer.";
+                InlinePreviewStatus.Text = "Click 'Pop out' above for full PDF/Media playback";
+                return;
+            }
+
+            bool isImage = PreviewWindow.IsImageExtension(ext);
+            bool isText = PreviewWindow.IsTextExtension(ext);
+            int limit = isImage ? 8 * 1024 * 1024 : isText ? 256 * 1024 : 64 * 1024;
+            var (bytes, truncated) = await FileActionUtilities.ReadPreviewBytesAsync(item.FullPath, limit);
+            if (cts.IsCancellationRequested) return;
+
+            if (isImage)
+            {
+                using var ms = new MemoryStream(bytes, writable: false);
+                var bitmap = new System.Windows.Media.Imaging.BitmapImage();
+                bitmap.BeginInit();
+                bitmap.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                bitmap.StreamSource = ms;
+                bitmap.EndInit();
+                bitmap.Freeze();
+                InlinePreviewImage.Source = bitmap;
+                InlinePreviewImage.Visibility = Visibility.Visible;
+                InlinePreviewText.Visibility = Visibility.Collapsed;
+                InlinePreviewStatus.Text = truncated ? "Image preview (8 MB cap)" : "Image preview · zero-lock";
+                return;
+            }
+
+            var encoding = isText
+                ? SimdContentScanner.DetectEncoding(bytes.AsSpan(0, Math.Min(4096, bytes.Length)), out _)
+                : ContentEncodingMode.Utf8;
+            if (isText && (encoding != ContentEncodingMode.Utf8 || !bytes.Contains((byte)0)))
+            {
+                using var ms = new MemoryStream(bytes, writable: false);
+                using var reader = new StreamReader(ms, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                string content = await reader.ReadToEndAsync(cts.Token);
+                if (cts.IsCancellationRequested) return;
+
+                if (ext.Equals(".md", StringComparison.OrdinalIgnoreCase))
+                {
+                    InlinePreviewMarkdown.Document = PreviewWindow.BuildMarkdownDocument(content);
+                    InlinePreviewMarkdown.Visibility = Visibility.Visible;
+                    InlinePreviewText.Visibility = Visibility.Collapsed;
+                    InlinePreviewStatus.Text = "Markdown preview · zero-lock";
+                }
+                else
+                {
+                    InlinePreviewText.Text = content;
+                    InlinePreviewStatus.Text = truncated ? "Text preview (256 KB cap)" : "Text preview · zero-lock";
+                }
+            }
+            else
+            {
+                InlinePreviewText.Text = PreviewWindow.ToHexPreview(bytes);
+                InlinePreviewStatus.Text = "Hex preview · zero-lock";
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            if (!cts.IsCancellationRequested)
+            {
+                InlinePreviewText.Text = $"Preview unavailable: {ex.Message}";
+                InlinePreviewStatus.Text = "Preview error";
+            }
+        }
+    }
+
+    private void OnCloseInlinePreviewClick(object sender, RoutedEventArgs e)
+    {
+        _inlinePreviewCts?.Cancel();
+        SlideOverPreviewPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnPopOutInlinePreviewClick(object sender, RoutedEventArgs e)
+    {
+        if (_inlinePreviewItem is { } item)
+        {
+            var preview = new PreviewWindow(item.FullPath, item.ContentOccurrences) { Owner = this };
+            preview.Show();
+        }
+    }
+
+    private void OnSelectAllDuplicatesClick(object sender, RoutedEventArgs e)
+    {
+        ResultsListView.SelectedItems.Clear();
+        int count = 0;
+        foreach (var item in ViewModel.Results)
+        {
+            if (string.Equals(item.BadgeText, "DEL", StringComparison.Ordinal))
+            {
+                ResultsListView.SelectedItems.Add(item);
+                count++;
+            }
+        }
+        ViewModel.StatusText = count > 0
+            ? $"Selected {count:N0} redundant duplicate file{(count == 1 ? string.Empty : "s")} (KEEP originals untouched)."
+            : "No redundant DEL items found in current results.";
+    }
+
+    private DateTime _duplicateDeleteArmedUntilUtc = DateTime.MinValue;
+    private int _duplicateDeleteArmedCount;
+
+    private void OnDeleteSelectedDuplicatesClick(object sender, RoutedEventArgs e)
+    {
+        var selected = ResultsListView.SelectedItems.OfType<SearchResultItem>()
+            .Where(i => !i.IsDirectory && File.Exists(i.FullPath))
+            .ToArray();
+
+        if (selected.Length == 0)
+        {
+            _duplicateDeleteArmedUntilUtc = DateTime.MinValue;
+            ViewModel.StatusText = "Select duplicate files to delete (or click Select All Duplicates).";
+            return;
+        }
+
+        long totalBytes = selected.Sum(i => Math.Max(0, i.SizeBytes));
+        if (DateTime.UtcNow > _duplicateDeleteArmedUntilUtc || _duplicateDeleteArmedCount != selected.Length)
+        {
+            _duplicateDeleteArmedUntilUtc = DateTime.UtcNow.AddSeconds(6);
+            _duplicateDeleteArmedCount = selected.Length;
+            ViewModel.StatusText = $"Click 'Delete Selected' again within 6s to move {selected.Length:N0} file(s) ({SearchResultItem.FormatFileSize(totalBytes)}) to Recycle Bin.";
+            return;
+        }
+
+        _duplicateDeleteArmedUntilUtc = DateTime.MinValue;
+        _duplicateDeleteArmedCount = 0;
+
+        int deleted = 0;
+        foreach (var item in selected)
+        {
+            try
+            {
+                Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(
+                    item.FullPath,
+                    Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                    Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                ViewModel.Results.Remove(item);
+                deleted++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                App.WriteDebugLog("Duplicates", $"Failed to recycle '{item.FullPath}': {ex.Message}");
+            }
+        }
+
+        ViewModel.StatusText = $"Moved {deleted:N0} duplicate file(s) to the Recycle Bin.";
     }
 
     private void OnCopySelectedPathClick(object sender, RoutedEventArgs e)
@@ -1224,27 +1539,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private LocalSendPeer? SelectLocalSendPeer(IReadOnlyList<LocalSendPeer> peers, int fileCount)
     {
-        foreach (var peer in peers)
+        var peer = peers.FirstOrDefault();
+        if (peer is not null)
         {
-            var result = MessageBox.Show(
-                this,
-                $"Send {fileCount} file(s) to {peer.Alias} ({peer.DeviceModel} at {peer.Address}:{peer.Port}) via LocalSend?",
-                "Confirm LocalSend Recipient",
-                MessageBoxButton.YesNoCancel,
-                MessageBoxImage.Question);
-
-            if (result == MessageBoxResult.Yes)
-            {
-                return peer;
-            }
-
-            if (result == MessageBoxResult.Cancel)
-            {
-                return null;
-            }
+            ViewModel.StatusText = $"Sending {fileCount} file(s) to {peer.Alias} ({peer.Address}:{peer.Port}) via LocalSend…";
         }
-
-        return null;
+        return peer;
     }
 
     private void OnMiniWidgetOptionsClick(object sender, RoutedEventArgs e)
@@ -1959,9 +2259,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             Keyboard.Modifiers == ModifierKeys.Alt &&
             ViewModel.SelectedResult is { } selectedForPreview)
         {
-            if (!FilePreviewerAdapter.TryPreviewExternal(selectedForPreview.FullPath))
+            if (AppSettingsStore.Current.SlideOverPreviewInActionPane && ViewModel.IsActionCanvasVisible)
             {
-                var preview = new PreviewWindow(selectedForPreview.FullPath) { Owner = this };
+                _ = ShowInlinePreviewAsync(selectedForPreview);
+            }
+            else if (!FilePreviewerAdapter.TryPreviewExternal(selectedForPreview.FullPath))
+            {
+                var preview = new PreviewWindow(selectedForPreview.FullPath, selectedForPreview.ContentOccurrences) { Owner = this };
                 preview.Show();
             }
             e.Handled = true;

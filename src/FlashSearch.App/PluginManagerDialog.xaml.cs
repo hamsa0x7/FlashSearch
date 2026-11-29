@@ -12,9 +12,7 @@ public partial class PluginManagerDialog : Window
 {
     private readonly WasmPluginManager _pluginManager;
     private readonly PluginRegistry? _registry;
-    private readonly string _pluginsDirectory = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "FlashSearch", "Plugins");
+    private readonly string _pluginsDirectory = FlashSearch.Core.Services.FlashSearchPaths.GetDataSubdirectory("Plugins");
 
     public sealed class PluginViewItem
     {

@@ -530,6 +530,30 @@
                         <TextBlock Text="Archives" VerticalAlignment="Center" />
                     </StackPanel>
                 </RadioButton>
+
+                <!-- Apps -->
+                <RadioButton Style="{StaticResource Win11FilterPillStyle}" GroupName="Categories"
+                             AutomationProperties.Name="Apps"
+                             IsChecked="{Binding SelectedCategory, Converter={StaticResource CategoryMatchConverter}, ConverterParameter=Apps}"
+                             Command="{Binding SelectCategoryCommand}" CommandParameter="Apps">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE74C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" 
+                                   FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="#38BDF8" />
+                        <TextBlock Text="Apps" VerticalAlignment="Center" />
+                    </StackPanel>
+                </RadioButton>
+
+                <!-- Duplicates -->
+                <RadioButton Style="{StaticResource Win11FilterPillStyle}" GroupName="Categories"
+                             AutomationProperties.Name="Duplicates"
+                             IsChecked="{Binding SelectedCategory, Converter={StaticResource CategoryMatchConverter}, ConverterParameter=Duplicates}"
+                             Command="{Binding SelectCategoryCommand}" CommandParameter="Duplicates">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE8C8;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol" 
+                                   FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center" Foreground="#F59E0B" />
+                        <TextBlock Text="Duplicates" VerticalAlignment="Center" />
+                    </StackPanel>
+                </RadioButton>
             </StackPanel>
 
             <!-- 2. Main Split Canvas (Optional QuickPane + 66/34 Search & Action Canvas) -->
@@ -654,7 +678,27 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <!-- Indexing status moved to bottom-right footer -->
+                    <!-- Duplicates Action Bar (shown when Duplicates pill is active) -->
+                    <Border x:Name="DuplicatesActionBar" Grid.Row="0" Margin="0,0,0,6" Padding="10,6"
+                            Background="#141E30" BorderBrush="#28384A" BorderThickness="1" CornerRadius="8"
+                            Visibility="{Binding IsDuplicatesMode, Converter={StaticResource BoolToVis}}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="KEEP = original · DEL = redundant duplicate"
+                                       FontSize="11" Foreground="#94A3B8" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                <Button Content="Select All Duplicates" Style="{StaticResource CompactPillButtonStyle}"
+                                        Padding="8,3" FontSize="10.5" Margin="0,0,6,0"
+                                        Click="OnSelectAllDuplicatesClick" />
+                                <Button Content="Delete Selected (Recycle Bin)" Style="{StaticResource CompactPillButtonStyle}"
+                                        Padding="8,3" FontSize="10.5" Foreground="#FCA5A5"
+                                        Click="OnDeleteSelectedDuplicatesClick" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
 
                     <!-- Clean Results List -->
                     <Grid Grid.Row="1">
@@ -663,6 +707,7 @@
                              VirtualizingPanel.VirtualizationMode="Recycling"
                              ItemsSource="{Binding Results}"
                              SelectedItem="{Binding SelectedResult, Mode=TwoWay}"
+                             SelectionChanged="OnResultsSelectionChanged"
                              ItemContainerStyle="{StaticResource SearchResultItemContainerStyle}"
                              Background="Transparent" BorderThickness="0"
                              SelectionMode="Extended"
@@ -676,6 +721,7 @@
                         <ListBox.ContextMenu>
                             <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
                                 <MenuItem x:Name="OpenAtLineMenuItem" Header="Open at line" Click="OnOpenAtLineClick" Visibility="Collapsed" />
+                                <MenuItem x:Name="SendToFileDialogMenuItem" Header="Send to Open/Save dialog" Click="OnSendToFileDialogClick" Visibility="Collapsed" />
                                 <MenuItem Header="Preview" Click="OnPreviewClick" />
                                 <MenuItem Header="Quick summary (AI)" Click="OnAiSummarizeClick" />
                                 <MenuItem Header="Open" Command="{Binding OpenResultCommand}" CommandParameter="{Binding SelectedResult}" />
@@ -1056,8 +1102,9 @@
                     </Grid>
                 </Grid>
 
-                <!-- RIGHT COLUMN: Action Canvas Bento Cards -->
-                <ScrollViewer Grid.Column="3" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <!-- RIGHT COLUMN: Action Canvas Bento Cards + Slide-Over Preview Overlay -->
+                <Grid Grid.Column="3">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <ScrollViewer.RenderTransform>
                         <TranslateTransform X="0" />
                     </ScrollViewer.RenderTransform>
@@ -1317,6 +1364,7 @@
                                         <Button.ContextMenu>
                                             <ContextMenu Placement="Bottom" DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
                                                 <MenuItem Header="Image Format Converter..." Click="OnOpenConvertToolClick" />
+                                                <MenuItem Header="Find duplicate files..." Click="OnFindDuplicatesClick" />
                                                 <MenuItem Header="Extract ZIP archive..." Click="OnExtractZipPluginClick" />
                                                 <MenuItem Header="Flatten stash to folder..." Click="OnFlattenStashPluginClick" />
                                                 <MenuItem Header="Copy stash as Markdown links" Click="OnCopyMarkdownLinksPluginClick" />
@@ -1325,6 +1373,7 @@
                                                 <MenuItem Header="Toggle QuickPane (Ctrl+B)" Command="{Binding ToggleQuickPaneCommand}" />
                                                 <MenuItem Header="Toggle action canvas" Command="{Binding ToggleDockCommand}" />
                                                 <MenuItem Header="Toggle stash tray" Command="{Binding ToggleStashCommand}" />
+                                                <MenuItem Header="Anchor above Windows taskbar" Click="OnToggleTaskbarAnchorClick" />
                                                 <Separator />
                                                 <MenuItem Header="Manage plugins &amp; extensions..." Click="OnManagePluginsClick" />
                                             </ContextMenu>
@@ -1342,6 +1391,50 @@
                                 AutomationProperties.Name="Manage plugins and extensions" />
                     </StackPanel>
                 </ScrollViewer>
+
+                <!-- Slide-Over Inline Preview Panel (covers Action/Plugin pane on click) -->
+                <Border x:Name="SlideOverPreviewPanel" Visibility="Collapsed"
+                        Background="#0F172A" BorderBrush="#334155" BorderThickness="1" CornerRadius="10" Padding="12">
+                    <Border.RenderTransform>
+                        <TranslateTransform x:Name="SlideOverPreviewTransform" X="0" />
+                    </Border.RenderTransform>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="InlinePreviewTitle" Grid.Column="0" FontSize="12.5" FontWeight="SemiBold"
+                                       Foreground="#F8FAFC" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                <Button Content="Pop out" Style="{StaticResource CompactPillButtonStyle}"
+                                        Padding="8,2" FontSize="10" Margin="0,0,4,0" Click="OnPopOutInlinePreviewClick" />
+                                <Button Content="&#xE711;" Style="{StaticResource SubtleIconButtonStyle}"
+                                        Width="24" Height="24" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol"
+                                        FontSize="10" ToolTip="Close preview" Click="OnCloseInlinePreviewClick" />
+                            </StackPanel>
+                        </Grid>
+                        <Border Grid.Row="1" Background="#090F1A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="6">
+                            <Grid>
+                                <TextBox x:Name="InlinePreviewText" Margin="8" IsReadOnly="True"
+                                         FontFamily="Cascadia Code, Consolas" FontSize="11" Foreground="#CBD5E1"
+                                         Background="Transparent" BorderThickness="0" TextWrapping="NoWrap"
+                                         VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" />
+                                <Image x:Name="InlinePreviewImage" Visibility="Collapsed" Stretch="Uniform" Margin="8" />
+                                <FlowDocumentScrollViewer x:Name="InlinePreviewMarkdown" Visibility="Collapsed" Margin="8"
+                                                          VerticalScrollBarVisibility="Auto" IsToolBarVisible="False" />
+                            </Grid>
+                        </Border>
+                        <TextBlock x:Name="InlinePreviewStatus" Grid.Row="2" Margin="0,6,0,0" FontSize="10.5"
+                                   Foreground="#8798B0" TextTrimming="CharacterEllipsis" />
+                    </Grid>
+                </Border>
+                </Grid>
             </Grid>
             <Grid Grid.Row="3" Margin="2,8,2,0">
                 <Grid.ColumnDefinitions>

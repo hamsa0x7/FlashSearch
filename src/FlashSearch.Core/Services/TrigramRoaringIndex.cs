@@ -7,62 +7,190 @@ using FlashSearch.Core.Models;
 namespace FlashSearch.Core.Services;
 
 /// <summary>
-/// Trigram inverted index backed by Roaring bitmaps for fast substring and metadata filter intersections.
+/// Compact trigram inverted index backed by inline/slab small-posting slots and Roaring bitmaps
+/// for high-cardinality postings, minimizing managed heap objects at 2M+ scale.
 /// </summary>
 public sealed class TrigramRoaringIndex
 {
-    private const int PendingFlushThreshold = 64;
+    private const int InlineCapacity = 4;
+    private const int SmallArrayLimit = 32;
 
-    private sealed class PostingBucket
+    private struct PostingSlot
     {
+        public int Inline0;
+        public int Inline1;
+        public int Inline2;
+        public int Inline3;
+        public int Count; // Total elements when in inline/small-array mode; -1 when promoted to Bitmap
+        public int[]? SmallArray;
         public RoaringBitmap? Bitmap;
-        public List<int>? Pending;
-        public int EstimatedCount => (int)(Bitmap?.Cardinality ?? 0) + (Pending?.Count ?? 0);
+
+        public readonly int EstimatedCount => Bitmap is not null ? (int)Bitmap.Cardinality : Count;
 
         public void Add(int recordId)
         {
-            Pending ??= new List<int>(8);
-            Pending.Add(recordId);
-            if (Pending.Count >= PendingFlushThreshold)
+            if (Bitmap is not null)
             {
-                Flush();
+                // Keep a small tail buffer? RoaringBitmap.Create + OrInPlace per element is expensive,
+                // so we batch via SmallArray when promoted, or flush on demand.
+                SmallArray ??= new int[SmallArrayLimit];
+                if (Count < 0) Count = 0;
+                if (Count == SmallArray.Length)
+                {
+                    FlushBitmapPending();
+                }
+                SmallArray[Count++] = recordId;
+                return;
             }
+
+            // Inline 0..3
+            switch (Count)
+            {
+                case 0: Inline0 = recordId; Count = 1; return;
+                case 1:
+                    if (Inline0 == recordId) return;
+                    Inline1 = recordId; Count = 2; return;
+                case 2:
+                    if (Inline0 == recordId || Inline1 == recordId) return;
+                    Inline2 = recordId; Count = 3; return;
+                case 3:
+                    if (Inline0 == recordId || Inline1 == recordId || Inline2 == recordId) return;
+                    Inline3 = recordId; Count = 4; return;
+            }
+
+            if (SmallArray is null)
+            {
+                if (Inline0 == recordId || Inline1 == recordId || Inline2 == recordId || Inline3 == recordId)
+                {
+                    return;
+                }
+                SmallArray = new int[8];
+                SmallArray[0] = Inline0;
+                SmallArray[1] = Inline1;
+                SmallArray[2] = Inline2;
+                SmallArray[3] = Inline3;
+                SmallArray[4] = recordId;
+                Count = 5;
+                return;
+            }
+
+            // Check duplicate in small array
+            for (int i = 0; i < Count; i++)
+            {
+                if (SmallArray[i] == recordId) return;
+            }
+
+            if (Count < SmallArrayLimit)
+            {
+                if (Count == SmallArray.Length)
+                {
+                    Array.Resize(ref SmallArray, Math.Min(SmallArrayLimit, SmallArray.Length * 2));
+                }
+                SmallArray[Count++] = recordId;
+                return;
+            }
+
+            // Promote to RoaringBitmap once cardinality exceeds SmallArrayLimit
+            Bitmap = RoaringBitmap.Create(SmallArray);
+            Bitmap.OrInPlace(RoaringBitmap.Create([recordId]));
+            SmallArray = null;
+            Count = 0;
+        }
+
+        private void FlushBitmapPending()
+        {
+            if (Bitmap is null || SmallArray is null || Count <= 0) return;
+            var batch = Count == SmallArray.Length
+                ? RoaringBitmap.Create(SmallArray)
+                : RoaringBitmap.Create(SmallArray[..Count]);
+            Bitmap.OrInPlace(batch);
+            Count = 0;
         }
 
         public RoaringBitmap GetFlushedBitmap()
         {
-            Flush();
-            return Bitmap!;
-        }
-
-        public void Flush()
-        {
-            if (Pending is null || Pending.Count == 0)
+            if (Bitmap is not null)
             {
-                Bitmap ??= RoaringBitmap.Create([]);
-                return;
+                FlushBitmapPending();
+                return Bitmap;
             }
 
-            var batch = RoaringBitmap.Create(Pending);
-            Pending.Clear();
-            if (Bitmap is null)
+            if (Count == 0)
             {
-                Bitmap = batch;
+                Bitmap = RoaringBitmap.Create([]);
+                return Bitmap;
+            }
+
+            if (Count <= InlineCapacity)
+            {
+                int[] tmp = new int[Count];
+                if (Count >= 1) tmp[0] = Inline0;
+                if (Count >= 2) tmp[1] = Inline1;
+                if (Count >= 3) tmp[2] = Inline2;
+                if (Count >= 4) tmp[3] = Inline3;
+                Bitmap = RoaringBitmap.Create(tmp);
             }
             else
             {
-                Bitmap.OrInPlace(batch);
+                Bitmap = RoaringBitmap.Create(Count == SmallArray!.Length ? SmallArray : SmallArray[..Count]);
+                SmallArray = null;
             }
+
+            Count = 0;
+            return Bitmap;
+        }
+
+        public readonly bool IsSmall => Bitmap is null;
+
+        public readonly int CopySmallTo(Span<int> dest)
+        {
+            if (Bitmap is not null || Count == 0) return 0;
+            if (Count <= InlineCapacity)
+            {
+                if (Count >= 1) dest[0] = Inline0;
+                if (Count >= 2) dest[1] = Inline1;
+                if (Count >= 3) dest[2] = Inline2;
+                if (Count >= 4) dest[3] = Inline3;
+                return Count;
+            }
+
+            SmallArray.AsSpan(0, Count).CopyTo(dest);
+            return Count;
+        }
+
+        public bool Contains(int recordId)
+        {
+            if (Bitmap is not null)
+            {
+                FlushBitmapPending();
+                return Bitmap.Contains(recordId);
+            }
+
+            if (Count <= InlineCapacity)
+            {
+                return (Count >= 1 && Inline0 == recordId) ||
+                       (Count >= 2 && Inline1 == recordId) ||
+                       (Count >= 3 && Inline2 == recordId) ||
+                       (Count >= 4 && Inline3 == recordId);
+            }
+
+            return SmallArray.AsSpan(0, Count).IndexOf(recordId) >= 0;
         }
     }
 
-    private readonly Dictionary<ulong, PostingBucket> _trigrams = new();
-    private readonly PostingBucket[] _categoryBuckets;
-    private readonly Dictionary<string, PostingBucket> _extensionBuckets = new(StringComparer.OrdinalIgnoreCase);
-    private readonly PostingBucket _directoryBucket = new();
-    private readonly PostingBucket _cloudOnlyBucket = new();
-    private readonly PostingBucket _hiddenBucket = new();
-    private readonly PostingBucket _removedBucket = new();
+    private readonly Dictionary<ulong, int> _trigramToSlot = new();
+    private PostingSlot[] _slots = new PostingSlot[1024];
+    private int _slotCount;
+
+    private readonly PostingSlot[] _categorySlots;
+    private readonly Dictionary<string, int> _extToSlot = new(StringComparer.OrdinalIgnoreCase);
+    private PostingSlot[] _extSlots = new PostingSlot[64];
+    private int _extSlotCount;
+
+    private PostingSlot _directorySlot;
+    private PostingSlot _cloudOnlySlot;
+    private PostingSlot _hiddenSlot;
+    private PostingSlot _removedSlot;
     private readonly HashSet<int> _removedPendingSet = new();
     private readonly object _lock = new();
     private int _activeCount;
@@ -70,11 +198,7 @@ public sealed class TrigramRoaringIndex
     public TrigramRoaringIndex()
     {
         int categoryCount = Enum.GetValues<FileCategory>().Length;
-        _categoryBuckets = new PostingBucket[categoryCount];
-        for (int i = 0; i < categoryCount; i++)
-        {
-            _categoryBuckets[i] = new PostingBucket();
-        }
+        _categorySlots = new PostingSlot[categoryCount];
     }
 
     public int Count
@@ -102,23 +226,27 @@ public sealed class TrigramRoaringIndex
         {
             _activeCount++;
             int catIndex = (int)category;
-            if ((uint)catIndex < (uint)_categoryBuckets.Length)
+            if ((uint)catIndex < (uint)_categorySlots.Length)
             {
-                _categoryBuckets[catIndex].Add(id);
+                _categorySlots[catIndex].Add(id);
             }
 
-            if (isDirectory) _directoryBucket.Add(id);
-            if (isCloudOnly) _cloudOnlyBucket.Add(id);
-            if (isHidden) _hiddenBucket.Add(id);
+            if (isDirectory) _directorySlot.Add(id);
+            if (isCloudOnly) _cloudOnlySlot.Add(id);
+            if (isHidden) _hiddenSlot.Add(id);
 
             if (!string.IsNullOrEmpty(extension))
             {
-                if (!_extensionBuckets.TryGetValue(extension, out var extBucket))
+                if (!_extToSlot.TryGetValue(extension, out int extIdx))
                 {
-                    extBucket = new PostingBucket();
-                    _extensionBuckets[extension] = extBucket;
+                    extIdx = _extSlotCount++;
+                    if (extIdx >= _extSlots.Length)
+                    {
+                        Array.Resize(ref _extSlots, _extSlots.Length * 2);
+                    }
+                    _extToSlot[extension] = extIdx;
                 }
-                extBucket.Add(id);
+                _extSlots[extIdx].Add(id);
             }
 
             if (normalizedName.Length < 3)
@@ -126,7 +254,6 @@ public sealed class TrigramRoaringIndex
                 return;
             }
 
-            // Deduplicate trigrams within a single filename before inserting.
             Span<ulong> seenStack = stackalloc ulong[Math.Min(normalizedName.Length, 128)];
             int seenCount = 0;
             HashSet<ulong>? seenHeap = normalizedName.Length > 128 ? new HashSet<ulong>() : null;
@@ -153,12 +280,16 @@ public sealed class TrigramRoaringIndex
                     seenStack[seenCount++] = key;
                 }
 
-                if (!_trigrams.TryGetValue(key, out var bucket))
+                if (!_trigramToSlot.TryGetValue(key, out int slotIdx))
                 {
-                    bucket = new PostingBucket();
-                    _trigrams[key] = bucket;
+                    slotIdx = _slotCount++;
+                    if (slotIdx >= _slots.Length)
+                    {
+                        Array.Resize(ref _slots, _slots.Length * 2);
+                    }
+                    _trigramToSlot[key] = slotIdx;
                 }
-                bucket.Add(id);
+                _slots[slotIdx].Add(id);
             }
         }
     }
@@ -170,7 +301,7 @@ public sealed class TrigramRoaringIndex
         {
             if (_removedPendingSet.Add(id))
             {
-                _removedBucket.Add(id);
+                _removedSlot.Add(id);
                 if (_activeCount > 0) _activeCount--;
             }
         }
@@ -180,24 +311,23 @@ public sealed class TrigramRoaringIndex
     {
         lock (_lock)
         {
-            _trigrams.Clear();
-            _extensionBuckets.Clear();
-            for (int i = 0; i < _categoryBuckets.Length; i++)
-            {
-                _categoryBuckets[i] = new PostingBucket();
-            }
-            _directoryBucket.Bitmap = null;
-            _directoryBucket.Pending = null;
-            _cloudOnlyBucket.Bitmap = null;
-            _cloudOnlyBucket.Pending = null;
-            _hiddenBucket.Bitmap = null;
-            _hiddenBucket.Pending = null;
-            _removedBucket.Bitmap = null;
-            _removedBucket.Pending = null;
+            _trigramToSlot.Clear();
+            Array.Clear(_slots, 0, _slotCount);
+            _slotCount = 0;
+            _extToSlot.Clear();
+            Array.Clear(_extSlots, 0, _extSlotCount);
+            _extSlotCount = 0;
+            Array.Clear(_categorySlots, 0, _categorySlots.Length);
+            _directorySlot = default;
+            _cloudOnlySlot = default;
+            _hiddenSlot = default;
+            _removedSlot = default;
             _removedPendingSet.Clear();
             _activeCount = 0;
         }
     }
+
+    private enum SlotKind : byte { Trigram = 0, Category = 1, Extension = 2 }
 
     /// <summary>
     /// Intersects the rarest trigram postings and metadata filter bitmaps.
@@ -219,7 +349,7 @@ public sealed class TrigramRoaringIndex
 
         lock (_lock)
         {
-            var postings = new List<PostingBucket>();
+            var postings = new List<(SlotKind Kind, int Index, int EstCount)>(16);
             var seenTrigrams = new HashSet<ulong>();
             bool hasTrigramTerm = false;
 
@@ -238,12 +368,11 @@ public sealed class TrigramRoaringIndex
                     {
                         continue;
                     }
-                    if (!_trigrams.TryGetValue(key, out var bucket))
+                    if (!_trigramToSlot.TryGetValue(key, out int slotIdx))
                     {
-                        // Missing trigram guarantees zero exact matches for this term.
                         return true;
                     }
-                    postings.Add(bucket);
+                    postings.Add((SlotKind.Trigram, slotIdx, _slots[slotIdx].EstimatedCount));
                 }
             }
 
@@ -255,67 +384,91 @@ public sealed class TrigramRoaringIndex
             if (category != FileCategory.All)
             {
                 int catIndex = (int)category;
-                if ((uint)catIndex < (uint)_categoryBuckets.Length)
+                if ((uint)catIndex < (uint)_categorySlots.Length)
                 {
-                    var catBucket = _categoryBuckets[catIndex];
-                    if (catBucket.EstimatedCount == 0)
-                    {
-                        return true;
-                    }
-                    postings.Add(catBucket);
+                    int est = _categorySlots[catIndex].EstimatedCount;
+                    if (est == 0) return true;
+                    postings.Add((SlotKind.Category, catIndex, est));
                 }
             }
 
             if (!string.IsNullOrEmpty(requiredExtension))
             {
-                if (!_extensionBuckets.TryGetValue(requiredExtension, out var extBucket) || extBucket.EstimatedCount == 0)
+                if (!_extToSlot.TryGetValue(requiredExtension, out int extIdx) ||
+                    _extSlots[extIdx].EstimatedCount == 0)
                 {
                     return true;
                 }
-                postings.Add(extBucket);
+                postings.Add((SlotKind.Extension, extIdx, _extSlots[extIdx].EstimatedCount));
             }
 
-            // Intersect rarest postings first so candidate set collapses immediately.
-            postings.Sort(static (a, b) => a.EstimatedCount.CompareTo(b.EstimatedCount));
-
+            postings.Sort(static (a, b) => a.EstCount.CompareTo(b.EstCount));
             cancellationToken.ThrowIfCancellationRequested();
-            RoaringBitmap result = postings[0].GetFlushedBitmap().Clone();
-            if (result.Cardinality == 0)
+
+            // Zero-allocation fast path when the rarest posting is small (<= 32 IDs)
+            ref PostingSlot rarest = ref GetSlotRef(postings[0].Kind, postings[0].Index);
+            if (rarest.IsSmall)
             {
+                Span<int> smallIds = stackalloc int[SmallArrayLimit];
+                int n = rarest.CopySmallTo(smallIds);
+                for (int k = 0; k < n && candidateIds.Count < maxCandidates; k++)
+                {
+                    int id = smallIds[k];
+                    if (_removedPendingSet.Contains(id)) continue;
+
+                    bool match = true;
+                    for (int p = 1; p < postings.Count; p++)
+                    {
+                        if (!GetSlotRef(postings[p].Kind, postings[p].Index).Contains(id))
+                        {
+                            match = false;
+                            break;
+                        }
+                    }
+
+                    if (match)
+                    {
+                        candidateIds.Add((uint)id);
+                    }
+                }
                 return true;
             }
+
+            RoaringBitmap result = rarest.GetFlushedBitmap().Clone();
+            if (result.Cardinality == 0) return true;
 
             for (int i = 1; i < postings.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                result.AndInPlace(postings[i].GetFlushedBitmap());
-                if (result.Cardinality == 0)
-                {
-                    return true;
-                }
+                result.AndInPlace(GetSlotRef(postings[i].Kind, postings[i].Index).GetFlushedBitmap());
+                if (result.Cardinality == 0) return true;
             }
 
-            if (_removedBucket.EstimatedCount > 0)
+            if (_removedSlot.EstimatedCount > 0 || _removedSlot.Bitmap is not null)
             {
-                result.AndNotInPlace(_removedBucket.GetFlushedBitmap());
+                result.AndNotInPlace(_removedSlot.GetFlushedBitmap());
             }
 
-            if (result.Cardinality == 0)
-            {
-                return true;
-            }
+            if (result.Cardinality == 0) return true;
 
             candidateIds.Capacity = (int)Math.Min(result.Cardinality, maxCandidates);
             foreach (int id in result)
             {
                 candidateIds.Add((uint)id);
-                if (candidateIds.Count >= maxCandidates)
-                {
-                    break;
-                }
+                if (candidateIds.Count >= maxCandidates) break;
             }
 
             return true;
+        }
+    }
+
+    private ref PostingSlot GetSlotRef(SlotKind kind, int index)
+    {
+        switch (kind)
+        {
+            case SlotKind.Category: return ref _categorySlots[index];
+            case SlotKind.Extension: return ref _extSlots[index];
+            default: return ref _slots[index];
         }
     }
 
@@ -345,17 +498,17 @@ public sealed class TrigramRoaringIndex
             if (category != FileCategory.All)
             {
                 int catIndex = (int)category;
-                if ((uint)catIndex < (uint)_categoryBuckets.Length)
+                if ((uint)catIndex < (uint)_categorySlots.Length)
                 {
-                    result.AndInPlace(_categoryBuckets[catIndex].GetFlushedBitmap());
+                    result.AndInPlace(_categorySlots[catIndex].GetFlushedBitmap());
                 }
             }
 
             if (!string.IsNullOrEmpty(requiredExtension))
             {
-                if (_extensionBuckets.TryGetValue(requiredExtension, out var extBucket))
+                if (_extToSlot.TryGetValue(requiredExtension, out int extIdx))
                 {
-                    result.AndInPlace(extBucket.GetFlushedBitmap());
+                    result.AndInPlace(_extSlots[extIdx].GetFlushedBitmap());
                 }
                 else
                 {
@@ -363,19 +516,16 @@ public sealed class TrigramRoaringIndex
                 }
             }
 
-            if (_removedBucket.EstimatedCount > 0)
+            if (_removedSlot.EstimatedCount > 0 || _removedSlot.Bitmap is not null)
             {
-                result.AndNotInPlace(_removedBucket.GetFlushedBitmap());
+                result.AndNotInPlace(_removedSlot.GetFlushedBitmap());
             }
 
             var filtered = new List<uint>((int)Math.Min(result.Cardinality, maxCandidates));
             foreach (int id in result)
             {
                 filtered.Add((uint)id);
-                if (filtered.Count >= maxCandidates)
-                {
-                    break;
-                }
+                if (filtered.Count >= maxCandidates) break;
             }
             return filtered;
         }
