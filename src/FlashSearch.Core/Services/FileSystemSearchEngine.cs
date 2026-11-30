@@ -895,19 +895,24 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
 
         IReadOnlyList<SearchResultItem>? arenaItems = null;
         VolumeArenaState[] activeVolumes;
+        Dictionary<string, int>? launchCountsSnapshot;
         lock (_sync)
         {
             activeVolumes = _volumes.Values.Where(v => v.Arena.Count > 0).ToArray();
+            launchCountsSnapshot = _launchCounts.Count > 0
+                ? new Dictionary<string, int>(_launchCounts, StringComparer.OrdinalIgnoreCase)
+                : null;
         }
 
         if (activeVolumes.Length > 0)
         {
-            bool isFilterOnly = string.IsNullOrWhiteSpace(effectiveQuery.RawQuery) && parsed.HasPostFilters;
+            bool isFilterOnly = string.IsNullOrWhiteSpace(effectiveQuery.RawQuery) && !hasOrBranches && parsed.HasPostFilters;
             int arenaBudget = parsed.SortMode == QuerySortMode.Relevance
                 ? effectiveQuery.MaxResults
                 : Math.Max(effectiveQuery.MaxResults * 4, 2_000);
 
             bool needsMetadataForFilter = parsed.MinSizeBytes.HasValue || parsed.MaxSizeBytes.HasValue ||
+                                          parsed.ModifiedAfterUtc.HasValue ||
                                           parsed.SortMode is QuerySortMode.Size or QuerySortMode.DateModified;
             Func<SearchResultItem, SearchResultItem?>? filterTransform = isFilterOnly
                 ? item =>
@@ -921,7 +926,9 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                 : null;
             IComparer<SearchResultItem>? sortComparer = isFilterOnly ? GetSortComparer(parsed.SortMode) : null;
 
-            Func<string, int>? launchLookup = _launchCounts.Count > 0 ? GetLaunchCount : null;
+            Func<string, int>? launchLookup = launchCountsSnapshot is not null
+                ? path => launchCountsSnapshot.TryGetValue(path, out int c) ? c : 0
+                : null;
             if (hasOrBranches)
             {
                 var orSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -964,7 +971,7 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
 
             if (!isFilterOnly && (parsed.HasPostFilters || parsed.Category == FileCategory.Apps))
             {
-                if (parsed.MinSizeBytes.HasValue || parsed.MaxSizeBytes.HasValue)
+                if (needsMetadataForFilter)
                 {
                     arenaItems = arenaItems
                         .Select(item => item.MetadataDeferred ? ResolveDeferredMetadata(item) : item)
@@ -976,7 +983,7 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
 
             var anySnapshotMatches = activeVolumes.Any(v => v.CheckSnapshotMatches);
             if (_options.UseWindowsSearch && arenaItems.Count >= query.MaxResults &&
-                !anySnapshotMatches && _launchCounts.Count == 0 &&
+                !anySnapshotMatches && launchCountsSnapshot is null &&
                 parsed.SortMode == QuerySortMode.Relevance &&
                 arenaItems.All(item => !item.MetadataDeferred && _aclChecker.CanCurrentUserAccess(item.FullPath) &&
                                        !IsExcluded(item.FullPath)) &&
@@ -3010,12 +3017,39 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
             activeVolumes = _volumes.Values.Where(v => v.Arena.Count > 0).ToArray();
         }
 
-        var candidatePaths = new List<string>();
+        long minSizeBytes = Math.Max(1, parsed.MinSizeBytes ?? 1);
+        var sizeGroups = new Dictionary<long, List<string>>();
         foreach (var vol in activeVolumes)
         {
-            candidatePaths.AddRange(vol.Arena.CollectDuplicateSizeCandidates(
-                minSizeBytes: Math.Max(1, parsed.MinSizeBytes ?? 1),
-                maxCandidates: 5_000));
+            foreach (var (sizeBytes, path) in vol.Arena.CollectSizedFileCandidates(
+                minSizeBytes: minSizeBytes,
+                maxCandidates: 10_000))
+            {
+                if (!sizeGroups.TryGetValue(sizeBytes, out var paths))
+                {
+                    paths = new List<string>(1);
+                    sizeGroups[sizeBytes] = paths;
+                }
+                paths.Add(path);
+            }
+        }
+
+        var candidatePaths = new List<string>();
+        foreach (var paths in sizeGroups.Values)
+        {
+            if (paths.Count < 2) continue;
+            foreach (string path in paths)
+            {
+                candidatePaths.Add(path);
+                if (candidatePaths.Count >= 5_000)
+                {
+                    break;
+                }
+            }
+            if (candidatePaths.Count >= 5_000)
+            {
+                break;
+            }
         }
 
         if (candidatePaths.Count < 2)
@@ -3025,22 +3059,17 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
 
         var groups = await DuplicateFinderService.FindDuplicatesAsync(
             candidatePaths,
-            minFileSizeBytes: Math.Max(1, parsed.MinSizeBytes ?? 1),
+            minFileSizeBytes: minSizeBytes,
             cancellationToken).ConfigureAwait(false);
 
         var results = new List<SearchResultItem>(Math.Min(maxResults, 256));
         string filterTerm = parsed.CleanQuery;
         foreach (var group in groups.OrderByDescending(g => g.ReclaimableBytes))
         {
-            // Keep the shortest/oldest canonical path; mark additional copies as DEL
-            var orderedPaths = group.FilePaths
-                .OrderBy(p => p.Length)
-                .ThenBy(p => p, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-
-            for (int idx = 0; idx < orderedPaths.Length; idx++)
+            // Filter eligible paths first so every returned group has >= 2 visible copies and one KEEP.
+            var eligibleItems = new List<SearchResultItem>();
+            foreach (string path in group.FilePaths.OrderBy(p => p.Length).ThenBy(p => p, StringComparer.OrdinalIgnoreCase))
             {
-                string path = orderedPaths[idx];
                 cancellationToken.ThrowIfCancellationRequested();
                 if (IsExcluded(path) || !_aclChecker.CanCurrentUserAccess(path)) continue;
 
@@ -3051,24 +3080,34 @@ public sealed class FileSystemSearchEngine : IFolderSearchEngine, IDisposable
                     continue;
                 }
 
-                bool isKeep = idx == 0;
-                var item = new SearchResultItem
+                var candidate = new SearchResultItem
                 {
                     Name = name,
                     FullPath = path,
                     Extension = Path.GetExtension(path),
                     SizeBytes = group.FileSizeBytes,
-                    Category = FileCategory.Duplicates,
-                    BadgeText = isKeep ? "KEEP" : "DEL",
-                    BadgeBrush = isKeep ? "#10B981" : "#EF4444"
+                    Category = FileCategory.Duplicates
                 };
 
-                if (parsed.HasPostFilters && !parsed.MatchesItem(item))
+                if (parsed.HasPostFilters && !parsed.MatchesItem(candidate))
                 {
                     continue;
                 }
 
-                results.Add(item);
+                eligibleItems.Add(candidate);
+            }
+
+            if (eligibleItems.Count < 2)
+            {
+                continue;
+            }
+
+            for (int idx = 0; idx < eligibleItems.Count; idx++)
+            {
+                bool isKeep = idx == 0;
+                eligibleItems[idx].BadgeText = isKeep ? "KEEP" : "DEL";
+                eligibleItems[idx].BadgeBrush = isKeep ? "#10B981" : "#EF4444";
+                results.Add(eligibleItems[idx]);
                 if (results.Count >= maxResults)
                 {
                     return results;

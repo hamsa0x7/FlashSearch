@@ -113,9 +113,14 @@ public sealed class AclSecurityChecker
         if (!GetFileSecurityW(path, SecurityInfoMask, IntPtr.Zero, 0, out needed))
         {
             int err = Marshal.GetLastWin32Error();
-            if (err == ErrorAccessDenied || err == ErrorFileNotFound || err == ErrorPathNotFound)
+            if (err == ErrorFileNotFound || err == ErrorPathNotFound)
             {
                 return false;
+            }
+
+            if (err == ErrorAccessDenied)
+            {
+                return isDirectory && FallbackCheckAccess(path, isDirectory: true);
             }
 
             if (err != ErrorInsufficientBuffer || needed == 0)
@@ -222,9 +227,10 @@ public sealed class AclSecurityChecker
         {
             return false;
         }
-        catch (IOException)
+        catch (IOException ex)
         {
-            return isDirectory ? Directory.Exists(path) : File.Exists(path);
+            const int HResultSharingViolation = unchecked((int)0x80070020);
+            return !isDirectory && ex.HResult == HResultSharingViolation;
         }
     }
 

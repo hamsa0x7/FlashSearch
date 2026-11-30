@@ -162,10 +162,19 @@ public sealed class DocumentContentAiPlugin : IAiIntelligencePlugin
         using var ms = new MemoryStream(bytes, writable: false);
         using var zip = new ZipArchive(ms, ZipArchiveMode.Read);
         var entry = zip.GetEntry("word/document.xml");
-        if (entry is null) return null;
+        if (entry is null || entry.Length > MaxFileBytes) return null;
 
         await using var entryStream = entry.Open();
-        var doc = await XDocument.LoadAsync(entryStream, LoadOptions.None, cancellationToken).ConfigureAwait(false);
+        var xmlSettings = new System.Xml.XmlReaderSettings
+        {
+            Async = true,
+            DtdProcessing = System.Xml.DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersInDocument = MaxFileBytes,
+            MaxCharactersFromEntities = 1024
+        };
+        using var xmlReader = System.Xml.XmlReader.Create(entryStream, xmlSettings);
+        var doc = await XDocument.LoadAsync(xmlReader, LoadOptions.None, cancellationToken).ConfigureAwait(false);
         var sb = new StringBuilder();
         foreach (var textNode in doc.Descendants().Where(e => e.Name.LocalName == "t"))
         {

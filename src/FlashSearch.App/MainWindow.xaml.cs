@@ -941,9 +941,19 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
+        _inlinePreviewCts?.Cancel();
+        _inlinePreviewCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _inlinePreviewCts = cts;
+        _inlinePreviewItem = item;
+
         try
         {
-            var summary = await ViewModel.PluginRegistry.SummarizeWithAiAsync(item.FullPath, aiEnabled: true);
+            var summary = await ViewModel.PluginRegistry.SummarizeWithAiAsync(item.FullPath, aiEnabled: true, cts.Token);
+            if (cts.IsCancellationRequested || !ReferenceEquals(_inlinePreviewCts, cts))
+            {
+                return;
+            }
             if (string.IsNullOrWhiteSpace(summary))
             {
                 ViewModel.StatusText = "No text or summary could be extracted from this file.";
@@ -959,9 +969,16 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             SlideOverPreviewPanel.Visibility = Visibility.Visible;
             ViewModel.StatusText = $"Summary ready for {item.Name}.";
         }
+        catch (OperationCanceledException)
+        {
+            // Superseded by a newer preview or summary request.
+        }
         catch (Exception ex)
         {
-            ViewModel.StatusText = $"Quick Summary failed: {ex.Message}";
+            if (!cts.IsCancellationRequested && ReferenceEquals(_inlinePreviewCts, cts))
+            {
+                ViewModel.StatusText = $"Quick Summary failed: {ex.Message}";
+            }
         }
     }
 
@@ -1295,6 +1312,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 var bitmap = new System.Windows.Media.Imaging.BitmapImage();
                 bitmap.BeginInit();
                 bitmap.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                bitmap.DecodePixelWidth = 1280;
                 bitmap.StreamSource = ms;
                 bitmap.EndInit();
                 bitmap.Freeze();
@@ -1378,32 +1396,37 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     }
 
     private DateTime _duplicateDeleteArmedUntilUtc = DateTime.MinValue;
-    private int _duplicateDeleteArmedCount;
+    private string[] _duplicateDeleteArmedPaths = Array.Empty<string>();
 
     private void OnDeleteSelectedDuplicatesClick(object sender, RoutedEventArgs e)
     {
         var selected = ResultsListView.SelectedItems.OfType<SearchResultItem>()
-            .Where(i => !i.IsDirectory && File.Exists(i.FullPath))
+            .Where(i => !i.IsDirectory &&
+                        !string.Equals(i.BadgeText, "KEEP", StringComparison.OrdinalIgnoreCase) &&
+                        File.Exists(i.FullPath))
             .ToArray();
 
         if (selected.Length == 0)
         {
             _duplicateDeleteArmedUntilUtc = DateTime.MinValue;
-            ViewModel.StatusText = "Select duplicate files to delete (or click Select All Duplicates).";
+            _duplicateDeleteArmedPaths = Array.Empty<string>();
+            ViewModel.StatusText = "Select redundant (DEL) duplicate files to delete (KEEP originals are protected).";
             return;
         }
 
+        string[] selectedPaths = selected.Select(i => i.FullPath).OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
         long totalBytes = selected.Sum(i => Math.Max(0, i.SizeBytes));
-        if (DateTime.UtcNow > _duplicateDeleteArmedUntilUtc || _duplicateDeleteArmedCount != selected.Length)
+        if (DateTime.UtcNow > _duplicateDeleteArmedUntilUtc ||
+            !_duplicateDeleteArmedPaths.SequenceEqual(selectedPaths, StringComparer.OrdinalIgnoreCase))
         {
             _duplicateDeleteArmedUntilUtc = DateTime.UtcNow.AddSeconds(6);
-            _duplicateDeleteArmedCount = selected.Length;
-            ViewModel.StatusText = $"Click 'Delete Selected' again within 6s to move {selected.Length:N0} file(s) ({SearchResultItem.FormatFileSize(totalBytes)}) to Recycle Bin.";
+            _duplicateDeleteArmedPaths = selectedPaths;
+            ViewModel.StatusText = $"Click 'Delete Selected' again within 6s to move {selected.Length:N0} DEL file(s) ({SearchResultItem.FormatFileSize(totalBytes)}) to Recycle Bin.";
             return;
         }
 
         _duplicateDeleteArmedUntilUtc = DateTime.MinValue;
-        _duplicateDeleteArmedCount = 0;
+        _duplicateDeleteArmedPaths = Array.Empty<string>();
 
         int deleted = 0;
         foreach (var item in selected)
@@ -1539,12 +1562,26 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private LocalSendPeer? SelectLocalSendPeer(IReadOnlyList<LocalSendPeer> peers, int fileCount)
     {
-        var peer = peers.FirstOrDefault();
-        if (peer is not null)
+        foreach (var peer in peers)
         {
-            ViewModel.StatusText = $"Sending {fileCount} file(s) to {peer.Alias} ({peer.Address}:{peer.Port}) via LocalSend…";
+            var result = MessageBox.Show(
+                this,
+                $"Send {fileCount} file(s) to {peer.Alias} ({peer.DeviceModel} at {peer.Address}:{peer.Port}) via LocalSend?",
+                "Confirm LocalSend Recipient",
+                MessageBoxButton.YesNoCancel,
+                MessageBoxImage.Question);
+
+            if (result == MessageBoxResult.Yes)
+            {
+                return peer;
+            }
+
+            if (result == MessageBoxResult.Cancel)
+            {
+                return null;
+            }
         }
-        return peer;
+        return null;
     }
 
     private void OnMiniWidgetOptionsClick(object sender, RoutedEventArgs e)

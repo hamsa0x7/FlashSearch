@@ -1482,6 +1482,7 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
     public void ShowDuplicateResults(IReadOnlyList<string> duplicatePaths, string statusMessage)
     {
         Results.Clear();
+        long? currentGroupSize = null;
         foreach (string path in duplicatePaths)
         {
             if (string.IsNullOrWhiteSpace(path)) continue;
@@ -1498,6 +1499,9 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
 
+            bool isKeep = currentGroupSize != sizeBytes;
+            currentGroupSize = sizeBytes;
+
             Results.Add(new SearchResultItem
             {
                 Name = Path.GetFileName(path),
@@ -1505,8 +1509,8 @@ public class MainViewModel : System.ComponentModel.INotifyPropertyChanged
                 Extension = Path.GetExtension(path),
                 SizeBytes = sizeBytes,
                 LastModified = modified,
-                BadgeText = "DUP",
-                BadgeBrush = "#F59E0B"
+                BadgeText = isKeep ? "KEEP" : "DEL",
+                BadgeBrush = isKeep ? "#16A34A" : "#DC2626"
             });
         }
 

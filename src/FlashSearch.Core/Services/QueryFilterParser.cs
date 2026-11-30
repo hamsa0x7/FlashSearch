@@ -291,6 +291,7 @@ public static class QueryFilterParser
         System.IO.FileAttributes? requiredAttributes = null;
         bool duplicatesOnly = baseCategory == FileCategory.Duplicates;
         List<string>? orTerms = null;
+        bool expectOrRightOperand = false;
 
         var parts = rawQuery.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         foreach (string part in parts)
@@ -484,6 +485,11 @@ public static class QueryFilterParser
                     orTerms ??= [];
                     orTerms.Add(terms[^1]);
                     terms.RemoveAt(terms.Count - 1);
+                    expectOrRightOperand = true;
+                }
+                else if (orTerms is { Count: > 0 })
+                {
+                    expectOrRightOperand = true;
                 }
             }
             else if (part.IndexOfAny(['*', '?']) >= 0)
@@ -492,19 +498,37 @@ public static class QueryFilterParser
                 string longestLiteral = ExtractLongestLiteralSegment(part);
                 if (!string.IsNullOrEmpty(longestLiteral))
                 {
-                    terms.Add(longestLiteral);
+                    if (expectOrRightOperand)
+                    {
+                        orTerms ??= [];
+                        orTerms.Add(longestLiteral);
+                        expectOrRightOperand = false;
+                    }
+                    else
+                    {
+                        terms.Add(longestLiteral);
+                    }
                 }
             }
             else
             {
+                int prevCount = terms.Count;
                 AddTermOrParentSplit(part, terms, ref parentDirTerm);
+                if (expectOrRightOperand && terms.Count > prevCount)
+                {
+                    orTerms ??= [];
+                    orTerms.Add(terms[^1]);
+                    terms.RemoveAt(terms.Count - 1);
+                    expectOrRightOperand = false;
+                }
             }
         }
 
-        if (orTerms is not null && terms.Count > 0)
+        if (orTerms is { Count: 1 })
         {
-            orTerms.Add(terms[^1]);
-            terms.RemoveAt(terms.Count - 1);
+            // Dangling OR operator without a right-hand term: treat the single operand as a normal term.
+            terms.Add(orTerms[0]);
+            orTerms = null;
         }
 
         string cleanQuery = string.Join(' ', terms);

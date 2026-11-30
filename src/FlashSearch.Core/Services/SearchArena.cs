@@ -1178,6 +1178,32 @@ public unsafe sealed class SearchArena : IDisposable
     }
 
     /// <summary>
+    /// Collects non-directory, non-cloud files with known size >= <paramref name="minSizeBytes"/>
+    /// paired with their indexed size so callers can group duplicates across multiple volumes.
+    /// </summary>
+    public List<(long SizeBytes, string FullPath)> CollectSizedFileCandidates(long minSizeBytes = 1, int maxCandidates = 10_000)
+    {
+        var candidates = new List<(long SizeBytes, string FullPath)>();
+        lock (_lock)
+        {
+            for (int i = 0; i < _recordCount; i++)
+            {
+                var record = _records[i];
+                if (record.IsRemoved || record.IsDirectory || record.IsCloudOnly) continue;
+                long size = record.GetSizeBytes();
+                if (size < minSizeBytes) continue;
+
+                candidates.Add((size, GetFullPathLocked((uint)i)));
+                if (candidates.Count >= maxCandidates)
+                {
+                    break;
+                }
+            }
+        }
+        return candidates;
+    }
+
+    /// <summary>
     /// Groups indexed non-directory, non-cloud files by exact size in memory and returns only paths
     /// that share a size with at least one other file (zero disk I/O pre-filter for DuplicateFinderService).
     /// </summary>

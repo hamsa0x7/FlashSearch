@@ -58,24 +58,31 @@ public sealed class GitIgnoreMatcher
             string fileName = Path.GetFileName(fullPath);
             foreach (var rule in rules)
             {
-                if (rule.DirectoryOnly && !isDirectory)
+                try
                 {
-                    // Also match if any parent directory segment matches
-                    if (!MatchesAnyParentSegment(rel, rule.Pattern))
+                    if (rule.DirectoryOnly && !isDirectory)
                     {
+                        // Also match if any parent directory segment matches
+                        if (!MatchesAnyParentSegment(rel, rule.Pattern))
+                        {
+                            continue;
+                        }
+                        ignored = !rule.Negated;
                         continue;
                     }
-                    ignored = !rule.Negated;
-                    continue;
+
+                    string target = rule.Rooted || rel.Contains('/') && rule.Pattern.ToString().Contains('/')
+                        ? rel
+                        : fileName;
+
+                    if (rule.Pattern.IsMatch(target))
+                    {
+                        ignored = !rule.Negated;
+                    }
                 }
-
-                string target = rule.Rooted || rel.Contains('/') && rule.Pattern.ToString().Contains('/')
-                    ? rel
-                    : fileName;
-
-                if (rule.Pattern.IsMatch(target))
+                catch (RegexMatchTimeoutException)
                 {
-                    ignored = !rule.Negated;
+                    // Guard against pathological glob backtracking; treat timed-out rule as non-matching.
                 }
             }
         }
@@ -186,6 +193,9 @@ public sealed class GitIgnoreMatcher
             }
         }
         sb.Append('$');
-        return new Regex(sb.ToString(), RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        return new Regex(
+            sb.ToString(),
+            RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
+            TimeSpan.FromMilliseconds(150));
     }
 }

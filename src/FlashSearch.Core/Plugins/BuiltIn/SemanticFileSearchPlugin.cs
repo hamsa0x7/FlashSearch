@@ -59,13 +59,19 @@ public sealed class SemanticFileSearchPlugin : IAiIntelligencePlugin, IDisposabl
 
         float[] queryVec = SemanticVectorIndex.ComputeTextEmbedding(term, Dimensions);
         var matches = _vectorIndex.Search(queryVec, maxResults: 10);
+        var allowedCandidates = new HashSet<string>(candidateFilePaths, StringComparer.OrdinalIgnoreCase);
         var results = new List<SearchResultItem>();
 
         foreach (var match in matches)
         {
             // Cosine distance <= 0.80 (similarity >= 0.20)
             if (match.Distance > 0.80f) continue;
-            if (!_idToPath.TryGetValue(match.RecordId, out string? path) || !File.Exists(path)) continue;
+            if (!_idToPath.TryGetValue(match.RecordId, out string? path) ||
+                !allowedCandidates.Contains(path) ||
+                !File.Exists(path))
+            {
+                continue;
+            }
 
             results.Add(new SearchResultItem
             {

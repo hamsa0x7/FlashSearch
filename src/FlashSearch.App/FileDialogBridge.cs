@@ -38,6 +38,10 @@ internal static class FileDialogBridge
         {
             _lastFileDialogHwnd = fg;
         }
+        else
+        {
+            _lastFileDialogHwnd = IntPtr.Zero;
+        }
     }
 
     public static void Clear() => _lastFileDialogHwnd = IntPtr.Zero;
@@ -65,7 +69,10 @@ internal static class FileDialogBridge
         }
 
         _ = SetForegroundWindow(dialog);
-        _ = SendMessageW(editHwnd, WmSetText, IntPtr.Zero, targetPath);
+        if (SendMessageTimeoutW(editHwnd, WmSetText, IntPtr.Zero, targetPath, SmtoAbortIfHung, 500, out _) == IntPtr.Zero)
+        {
+            return false;
+        }
         _ = PostMessageW(editHwnd, WmKeyDown, new IntPtr(VkReturn), IntPtr.Zero);
         _ = PostMessageW(editHwnd, WmKeyUp, new IntPtr(VkReturn), IntPtr.Zero);
         return true;
@@ -137,8 +144,17 @@ internal static class FileDialogBridge
     [DllImport("user32.dll")]
     private static extern IntPtr GetDlgItem(IntPtr hDlg, int nIDDlgItem);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr SendMessageW(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+    private const uint SmtoAbortIfHung = 0x0002;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr SendMessageTimeoutW(
+        IntPtr hWnd,
+        int msg,
+        IntPtr wParam,
+        string lParam,
+        uint fuFlags,
+        uint uTimeout,
+        out IntPtr lpdwResult);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

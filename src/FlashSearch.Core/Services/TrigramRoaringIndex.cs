@@ -25,7 +25,7 @@ public sealed class TrigramRoaringIndex
         public int[]? SmallArray;
         public RoaringBitmap? Bitmap;
 
-        public readonly int EstimatedCount => Bitmap is not null ? (int)Bitmap.Cardinality : Count;
+        public readonly int EstimatedCount => Bitmap is not null ? (int)Bitmap.Cardinality + Math.Max(0, Count) : Count;
 
         public void Add(int recordId)
         {

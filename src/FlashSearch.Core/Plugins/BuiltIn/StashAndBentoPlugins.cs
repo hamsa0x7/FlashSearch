@@ -229,19 +229,34 @@ public sealed class DuplicateFinderBentoPlugin : IBentoActionPlugin
         string? destinationPath = null,
         CancellationToken cancellationToken = default)
     {
-        var expanded = new List<string>();
-        foreach (string path in filePaths)
+        var expanded = await Task.Run(() =>
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (Directory.Exists(path))
+            var list = new List<string>();
+            var enumOpts = new EnumerationOptions
             {
-                expanded.AddRange(Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories));
-            }
-            else if (File.Exists(path))
+                IgnoreInaccessible = true,
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint
+            };
+            foreach (string path in filePaths)
             {
-                expanded.Add(path);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (Directory.Exists(path))
+                {
+                    try
+                    {
+                        list.AddRange(Directory.EnumerateFiles(path, "*", enumOpts));
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+                else if (File.Exists(path))
+                {
+                    list.Add(path);
+                }
             }
-        }
+            return list;
+        }, cancellationToken).ConfigureAwait(false);
 
         if (expanded.Count < 2)
         {
